@@ -429,15 +429,28 @@ public final class NowzenChatSimulator {
 
     private var sessions: [Int64: Session] = [:]
     private let autoDeleteKey = "nowzen.sim.autoDeletePeers"
+    private let cacheLock = NSLock()
+    private var autoDeleteCache: Set<Int64>?
+
+    private func loadAutoDeleteSet() -> Set<Int64> {
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        if let cached = autoDeleteCache { return cached }
+        let set = Set((UserDefaults.standard.array(forKey: autoDeleteKey) as? [NSNumber])?.map(\\.int64Value) ?? [])
+        autoDeleteCache = set
+        return set
+    }
 
     public func isAutoDeleteEnabled(peerId: Int64) -> Bool {
-        let arr = (UserDefaults.standard.array(forKey: autoDeleteKey) as? [NSNumber])?.map(\\.int64Value) ?? []
-        return arr.contains(peerId)
+        return loadAutoDeleteSet().contains(peerId)
     }
 
     public func setAutoDelete(peerId: Int64, enabled: Bool) {
-        var set = Set((UserDefaults.standard.array(forKey: autoDeleteKey) as? [NSNumber])?.map(\\.int64Value) ?? [])
+        var set = loadAutoDeleteSet()
         if enabled { set.insert(peerId) } else { set.remove(peerId) }
+        cacheLock.lock()
+        autoDeleteCache = set
+        cacheLock.unlock()
         UserDefaults.standard.set(Array(set).sorted().map { NSNumber(value: $0) }, forKey: autoDeleteKey)
         NotificationCenter.default.post(name: Self.didChangeNotification, object: nil)
     }
@@ -738,9 +751,19 @@ private func requestActivity(postbox: Postbox, network: Network, accountPeerId: 
     public static func hidesViews(_ network: Network) -> Bool {
         return isEnabled && !AyuDecoyState.isActive && network.ayuGhostMode.current.hideReadReceipts
     }""",
-        """    public static var isEnabled: Bool {
-        get { return UserDefaults.standard.object(forKey: key) as? Bool ?? true }
-        set { UserDefaults.standard.set(newValue, forKey: key) }
+        """    private static var cachedEnabled: Bool?
+
+    public static var isEnabled: Bool {
+        get {
+            if let cachedEnabled { return cachedEnabled }
+            let val = UserDefaults.standard.object(forKey: key) as? Bool ?? true
+            cachedEnabled = val
+            return val
+        }
+        set {
+            cachedEnabled = newValue
+            UserDefaults.standard.set(newValue, forKey: key)
+        }
     }
 
     public static func hidesViews(_ network: Network) -> Bool {
@@ -842,8 +865,30 @@ def _enhance_compact_chat_list_and_activity_hook(src: Path) -> None:
     wg_path = src / "submodules/Display/Source/AyuWhiteGram.swift"
     _replace_once(
         wg_path,
+        """    public static func set(_ value: Any?, forKey key: String) {
+        if let value { UserDefaults.standard.set(value, forKey: "ayu.wg." + key) } else { UserDefaults.standard.removeObject(forKey: "ayu.wg." + key) }
+        AyuWhiteGram.refreshCaches()
+        NotificationCenter.default.post(name: AyuWhiteGram.didChangeNotification, object: nil)
+    }""",
+        """    private static var compactChatListCache: Bool?
+
+    public static func set(_ value: Any?, forKey key: String) {
+        if let value { UserDefaults.standard.set(value, forKey: "ayu.wg." + key) } else { UserDefaults.standard.removeObject(forKey: "ayu.wg." + key) }
+        if key == "compactChatList" { compactChatListCache = nil }
+        AyuWhiteGram.refreshCaches()
+        NotificationCenter.default.post(name: AyuWhiteGram.didChangeNotification, object: nil)
+    }""",
+        "whitegram_cache_invalidation",
+    )
+    _replace_once(
+        wg_path,
         """    public static var compactChatList: Bool { return bool("compactChatList") }""",
-        """    public static var compactChatList: Bool { return UserDefaults.standard.object(forKey: "ayu.wg.compactChatList") as? Bool ?? true }""",
+        """    public static var compactChatList: Bool {
+        if let cached = compactChatListCache { return cached }
+        let val = UserDefaults.standard.object(forKey: "ayu.wg.compactChatList") as? Bool ?? true
+        compactChatListCache = val
+        return val
+    }""",
         "default_compact_chat_list_enabled",
     )
 
@@ -1032,9 +1077,18 @@ public final class NowzenOnlineTracker {
     private let disposable = MetaDisposable()
     private var lastOnlineState: [Int64: Bool] = [:]
     private var lastActivityCooldown: [Int64: TimeInterval] = [:]
+    private var trackedPeersCache: [Int64]?
+    private static let logDateFormatter: DateFormatter = {
+        let fmt = DateFormatter()
+        fmt.dateFormat = "dd.MM HH:mm:ss"
+        return fmt
+    }()
 
     public var trackedPeers: [Int64] {
-        return ((UserDefaults.standard.array(forKey: peersKey) as? [NSNumber]) ?? []).map(\\.int64Value)
+        if let cached = trackedPeersCache { return cached }
+        let list = ((UserDefaults.standard.array(forKey: peersKey) as? [NSNumber]) ?? []).map(\\.int64Value)
+        trackedPeersCache = list
+        return list
     }
 
     public func isTracked(_ peerId: Int64) -> Bool {
@@ -1049,7 +1103,9 @@ public final class NowzenOnlineTracker {
         } else {
             set.insert(peerId)
         }
-        UserDefaults.standard.set(Array(set).sorted().map { NSNumber(value: $0) }, forKey: peersKey)
+        let sorted = Array(set).sorted()
+        trackedPeersCache = sorted
+        UserDefaults.standard.set(sorted.map { NSNumber(value: $0) }, forKey: peersKey)
         NotificationCenter.default.post(name: Self.didChangeNotification, object: nil)
     }
 
@@ -1074,6 +1130,7 @@ public final class NowzenOnlineTracker {
     public func install(sharedContext: SharedAccountContext) {
         let subscribeCurrent = { [weak self, weak sharedContext] in
             guard let self, let sharedContext else { return }
+            self.trackedPeersCache = nil
             let ids = self.trackedPeers.map { EnginePeer.Id($0) }
             guard !ids.isEmpty else {
                 self.disposable.set(nil)
@@ -1098,15 +1155,13 @@ public final class NowzenOnlineTracker {
                 let pdata = context.sharedContext.currentPresentationData.with { $0 }
                 let ru = pdata.strings.baseLanguageCode.hasPrefix("ru")
                 let now = Int32(Date().timeIntervalSince1970)
-                let fmt = DateFormatter()
-                fmt.dateFormat = "dd.MM HH:mm:ss"
                 for (id, presence) in presences {
                     let (_, isOnline) = stringAndActivityForUserPresence(strings: pdata.strings, dateTimeFormat: pdata.dateTimeFormat, presence: presence, relativeTo: now)
                     let raw = id.toInt64()
                     if let previous = self.lastOnlineState[raw], previous != isOnline {
                         let name = peers[id]?.compactDisplayTitle ?? "ID \\(raw)"
                         let statusText = isOnline ? (ru ? "в сети" : "is online") : (ru ? "вышел(а) из сети" : "went offline")
-                        let stamp = fmt.string(from: Date())
+                        let stamp = Self.logDateFormatter.string(from: Date())
                         self.appendLog("[\\(stamp)] \\(name) — \\(statusText)")
                         self.deliverAlert(title: name, body: statusText, peerId: raw, accountId: context.account.id.int64)
                     }
