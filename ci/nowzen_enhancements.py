@@ -314,7 +314,7 @@ def _enhance_chat_privacy_and_face_id(src: Path) -> None:
     _replace_once(
         lock_path,
         "import TelegramCore\n",
-        "import ObjectiveC\nimport SwiftSignalKit\nimport Postbox\nimport TelegramCore\nimport AccountContext\n",
+        "import ObjectiveC\nimport SwiftSignalKit\nimport TelegramCore\nimport AccountContext\n",
         "chat_lock_required_imports",
     )
     _replace_once(
@@ -374,24 +374,16 @@ public final class NowzenChatSimulator {
     public static let shared = NowzenChatSimulator()
     public static let didChangeNotification = Notification.Name("Nowzen.ChatSimulatorChanged")
 
-    public enum ActivityMode {
-        case typing
-        case voice
-        case roundVideo
+    public enum ActivityMode: String {
+        case typing = "typing"
+        case voice = "voice"
+        case roundVideo = "round"
 
         public func title(_ ru: Bool) -> String {
             switch self {
             case .typing: return ru ? "Печатает" : "Typing"
             case .voice: return ru ? "Запись голосового" : "Recording voice"
             case .roundVideo: return ru ? "Запись кружка" : "Recording video note"
-            }
-        }
-
-        public var peerActivity: PeerInputActivity {
-            switch self {
-            case .typing: return .typingText
-            case .voice: return .recordingVoice
-            case .roundVideo: return .recordingInstantVideo
             }
         }
     }
@@ -434,7 +426,7 @@ public final class NowzenChatSimulator {
                 self?.stopSimulation(context: context, peerId: peerId)
                 return
             }
-            let _ = context.engine.messages.ayuSendSimulatedActivity(peerId: peerId, activity: mode.peerActivity).startStandalone()
+            let _ = context.engine.messages.ayuSendSimulatedActivity(peerId: peerId, kind: mode.rawValue).startStandalone()
         }
         sendOnce()
         let timer = Timer.scheduledTimer(withTimeInterval: 4.0, repeats: true) { _ in
@@ -448,7 +440,7 @@ public final class NowzenChatSimulator {
         let raw = peerId.toInt64()
         if let existing = sessions.removeValue(forKey: raw) {
             existing.timer.invalidate()
-            let _ = context.engine.messages.ayuSendSimulatedActivity(peerId: peerId, activity: nil).startStandalone()
+            let _ = context.engine.messages.ayuSendSimulatedActivity(peerId: peerId, kind: nil).startStandalone()
             NotificationCenter.default.post(name: Self.didChangeNotification, object: nil)
         }
     }
@@ -681,7 +673,14 @@ def _enhance_ghost_mode_stories_and_chat_buttons(src: Path) -> None:
             return .complete()
         }""",
         """public extension TelegramEngine.Messages {
-    func ayuSendSimulatedActivity(peerId: EnginePeer.Id, activity: PeerInputActivity?) -> Signal<Void, NoError> {
+    func ayuSendSimulatedActivity(peerId: EnginePeer.Id, kind: String?) -> Signal<Void, NoError> {
+        let activity: PeerInputActivity?
+        switch kind {
+        case "typing": activity = .typingText
+        case "voice": activity = .recordingVoice
+        case "round": activity = .recordingInstantVideo
+        default: activity = nil
+        }
         return requestActivity(postbox: self.account.postbox, network: self.account.network, accountPeerId: self.account.peerId, peerId: peerId, threadId: nil, activity: activity, force: true)
     }
 }
