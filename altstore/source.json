@@ -18,11 +18,11 @@
       "versions": [
         {
           "version": "13.1.1",
-          "buildVersion": "11",
-          "date": "2026-11-27T21:33:46Z",
-          "localizedDescription": "Nowzen 13.1.1 (build 11)",
-          "downloadURL": "https://github.com/woutype/Nowzen/releases/download/v13.1.1-b11/Nowzen-v13.1.1-b11.ipa",
-          "size": 214641555,
+          "buildVersion": "21",
+          "date": "2026-11-28T19:36:18Z",
+          "localizedDescription": "Nowzen 13.1.1 (build 21)",
+          "downloadURL": "https://github.com/woutype/Nowzen/releases/download/v13.1.1-b21/Nowzen-v13.1.1-b21.ipa",
+          "size": 214716136,
           "minOSVersion": "15.0"
         }
       ],
