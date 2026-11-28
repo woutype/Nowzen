@@ -138,8 +138,37 @@ class TestNowzenEnhancements(unittest.TestCase):
             for rel in sorted(new_files | set(synthetic_upstream.keys())):
                 fpath = repo / rel
                 if fpath.is_file():
-                    errs = preflight.contract_errors(fpath.read_text(encoding="utf-8"), rel)
+                    content = fpath.read_text(encoding="utf-8")
+                    errs = preflight.contract_errors(content, rel)
                     self.assertEqual(errs, [], f"preflight.contract_errors failed for {rel}: {errs}")
+                    if rel.endswith(".swift"):
+                        in_multiline = False
+                        for lineno, sline in enumerate(content.splitlines(), 1):
+                            if '"""' in sline:
+                                if sline.count('"""') % 2 == 1:
+                                    in_multiline = not in_multiline
+                                continue
+                            if in_multiline:
+                                continue
+                            in_str = False
+                            esc = False
+                            i = 0
+                            while i < len(sline):
+                                ch = sline[i]
+                                if esc:
+                                    esc = False
+                                elif ch == "\\" and in_str:
+                                    esc = True
+                                elif ch == '"':
+                                    in_str = not in_str
+                                elif not in_str and ch == "/" and i + 1 < len(sline) and sline[i + 1] == "/":
+                                    break
+                                i += 1
+                            self.assertFalse(in_str, f"Unclosed/unescaped Swift string literal in {rel}:{lineno}: {sline}")
+
+            decoy_text = (repo / "submodules/SettingsUI/Sources/AyuDecoySettingsController.swift").read_text(encoding="utf-8")
+            self.assertIn(r'\n\n2.', decoy_text)
+            self.assertIn(r'\"Enter Simple Mode\"', decoy_text)
 
             # Ensure no replacement string in nowzen_enhancements.py introduces trailing whitespace (git diff --check)
             for node in ast.walk(tree):

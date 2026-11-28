@@ -1594,7 +1594,7 @@ def _enhance_simple_mode(src: Path) -> None:
     # 2. Rewrite AyuDecoySettingsController.swift into a clean Simple Mode toggle without codes or second-account traps
     decoy_ctrl = src / "submodules/SettingsUI/Sources/AyuDecoySettingsController.swift"
     decoy_ctrl.write_text(
-        """import Foundation
+        r"""import Foundation
 import UIKit
 import Display
 import SwiftSignalKit
