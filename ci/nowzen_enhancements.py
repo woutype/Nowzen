@@ -83,14 +83,15 @@ def _enhance_graphite_theme_and_welcome(src: Path) -> None:
         let elevatedPanel = (result.overallDarkAppearance && listBackground != nil) ? UIColor(rgb: 0x1B1D24) : nil
         let softSeparator = (result.overallDarkAppearance && listBackground != nil) ? UIColor(white: 1.0, alpha: 0.07) : nil
         let list = listBackground.map {
-            result.list.withUpdated(
-                blocksBackgroundColor: $0,
-                plainBackgroundColor: $0,
-                modalBlocksBackgroundColor: $0,
-                itemBlocksBackgroundColor: elevatedPanel,
-                itemModalBlocksBackgroundColor: elevatedPanel,
-                itemBlocksSeparatorColor: softSeparator
-            )
+            result.list
+                .withUpdated(blocksBackgroundColor: $0, plainBackgroundColor: $0)
+                .withUpdated(
+                    blocksBackgroundColor: $0,
+                    modalBlocksBackgroundColor: $0,
+                    itemBlocksBackgroundColor: elevatedPanel,
+                    itemModalBlocksBackgroundColor: elevatedPanel,
+                    itemBlocksSeparatorColor: softSeparator
+                )
         } ?? result.list
         let chatList = result.chatList.withUpdated(backgroundColor: listBackground, titleColor: chatTitle)
         result = PresentationTheme(name: result.name, index: result.index, referenceTheme: result.referenceTheme, overallDarkAppearance: result.overallDarkAppearance, intro: result.intro, passcode: result.passcode, rootController: result.rootController, list: list, chatList: chatList, chat: result.chat, actionSheet: result.actionSheet, contextMenu: result.contextMenu, inAppNotification: result.inAppNotification, chart: result.chart, preview: result.preview)
