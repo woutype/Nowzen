@@ -1046,11 +1046,17 @@ public final class NowzenOnlineTracker {
                 return
             }
             let sig = sharedContext.activeAccountContexts
-            |> mapToSignal { primary, _, _ -> Signal<(AccountContext, [EnginePeer.Id: EnginePeer?], [EnginePeer.Id: EnginePeer.Presence?]), NoError> in
+            |> mapToSignal { primary, _, _ -> Signal<(AccountContext, [EnginePeer.Id: EnginePeer], [EnginePeer.Id: EnginePeer.Presence]), NoError> in
                 guard let primary else { return .complete() }
                 let peersMap = primary.engine.data.subscribe(EngineDataMap(ids.map(TelegramEngine.EngineData.Item.Peer.Peer.init(id:))))
                 let presMap = primary.engine.data.subscribe(EngineDataMap(ids.map(TelegramEngine.EngineData.Item.Peer.Presence.init(id:))))
-                return combineLatest(peersMap, presMap) |> map { (primary, $0, $1) }
+                return combineLatest(peersMap, presMap) |> map { pm, prm in
+                    var pd: [EnginePeer.Id: EnginePeer] = [:]
+                    for (k, v) in pm { if let v { pd[k] = v } }
+                    var prd: [EnginePeer.Id: EnginePeer.Presence] = [:]
+                    for (k, v) in prm { if let v { prd[k] = v } }
+                    return (primary, pd, prd)
+                }
             }
             |> deliverOnMainQueue
             self.disposable.set(sig.start(next: { [weak self] context, peers, presences in
@@ -1060,12 +1066,11 @@ public final class NowzenOnlineTracker {
                 let now = Int32(Date().timeIntervalSince1970)
                 let fmt = DateFormatter()
                 fmt.dateFormat = "dd.MM HH:mm:ss"
-                for (id, maybePres) in presences {
-                    guard let presence = maybePres else { continue }
+                for (id, presence) in presences {
                     let (_, isOnline) = stringAndActivityForUserPresence(strings: pdata.strings, dateTimeFormat: pdata.dateTimeFormat, presence: presence, relativeTo: now)
                     let raw = id.toInt64()
                     if let previous = self.lastOnlineState[raw], previous != isOnline {
-                        let name = peers[id]??.compactDisplayTitle ?? "ID \\(raw)"
+                        let name = peers[id]?.compactDisplayTitle ?? "ID \\(raw)"
                         let statusText = isOnline ? (ru ? "в сети" : "is online") : (ru ? "вышел(а) из сети" : "went offline")
                         let stamp = fmt.string(from: Date())
                         self.appendLog("[\\(stamp)] \\(name) — \\(statusText)")
@@ -1135,7 +1140,7 @@ public final class NowzenOnlineTracker {
                                 formatter.dateStyle = .short
                                 formatter.timeStyle = .medium
                                 body = records.map { rec in
-                                    let dateStr = formatter.string(from: Date(timeIntervalSince1970: TimeInterval(rec.recordedAt)))
+                                    let dateStr = formatter.string(from: Date(timeIntervalSince1970: TimeInterval(rec.capturedAt)))
                                     let kindStr = rec.kind == .deleted ? (ru ? "Удалено" : "Deleted") : (ru ? "Изменено" : "Edited")
                                     let txt = rec.text.isEmpty ? (ru ? "[Медиа]" : "[Media]") : rec.text
                                     return "[\\(dateStr)] \\(kindStr):\\n\\(txt)"
@@ -1177,7 +1182,7 @@ def _enhance_profile_items(src: Path) -> None:
                                 body = recs.suffix(25).reversed().map { r in
                                     let kind = r.kind == .deleted ? (ru ? "Удалено" : "Deleted") : (ru ? "Изменено" : "Edited")
                                     let txt = r.text.isEmpty ? (ru ? "[Медиа]" : "[Media]") : String(r.text.prefix(140))
-                                    return "[\\(fmt.string(from: Date(timeIntervalSince1970: TimeInterval(r.recordedAt))))] \\(kind): \\(txt)"
+                                    return "[\\(fmt.string(from: Date(timeIntervalSince1970: TimeInterval(r.capturedAt))))] \\(kind): \\(txt)"
                                 }.joined(separator: "\\n\\n")
                             }
                             let alert = UIAlertController(title: title, message: body, preferredStyle: .alert)
