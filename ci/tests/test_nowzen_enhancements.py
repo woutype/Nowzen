@@ -149,6 +149,41 @@ class TestNowzenEnhancements(unittest.TestCase):
                     for idx, line in enumerate(new_str.splitlines(), 1):
                         self.assertEqual(line, line.rstrip(" \t"), f"Trailing whitespace in '{label}' line {idx}")
 
+    def test_app_delegate_existing_perform_action_injection(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            app_del = root / "submodules/TelegramUI/Sources/AppDelegate.swift"
+            app_del.parent.mkdir(parents=True, exist_ok=True)
+            app_del.write_text(
+                """class AppDelegate {
+    private func ayuUpdateSwitcherBlur(active: Bool) {
+        if active, AyuExtras.isOn(.blurInAppSwitcher), self.ayuSwitcherBlurView == nil, let window = self.window {
+            let blur = UIVisualEffectView(effect: UIBlurEffect(style: .systemThickMaterial))
+            blur.frame = window.bounds
+            blur.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            window.addSubview(blur)
+            self.ayuSwitcherBlurView = blur
+        } else if !active, let blur = self.ayuSwitcherBlurView {
+        }
+    }
+
+    @objc public func application(_ application: UIApplication, performActionFor shortcutItem: UIApplicationShortcutItem, completionHandler: @escaping (Bool) -> Void) {
+        completionHandler(false)
+    }
+
+    func handleDidBecomeActive() {
+        self.ayuUpdateSwitcherBlur(active: false)
+        AyuVerifiedRegistry.shared.refresh()
+    }
+}
+""",
+                encoding="utf-8",
+            )
+            nowzen_enhancements._enhance_app_delegate(root)
+            result = app_del.read_text(encoding="utf-8")
+            self.assertEqual(result.count("performActionFor shortcutItem: UIApplicationShortcutItem"), 1)
+            self.assertIn('if shortcutItem.type == "com.nowzen.enterGhostMode"', result)
+
 
 if __name__ == "__main__":
     unittest.main()

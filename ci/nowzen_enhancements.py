@@ -100,6 +100,7 @@ def _enhance_graphite_theme_and_welcome(src: Path) -> None:
 
 
 def _enhance_app_delegate(src: Path) -> None:
+    import re
     path = src / "submodules/TelegramUI/Sources/AppDelegate.swift"
 
     _replace_once(
@@ -144,31 +145,8 @@ def _enhance_app_delegate(src: Path) -> None:
     }
 
     func ayuEnableGhostModeForLaunch() {
-        UserDefaults.standard.set(true, forKey: "ayu.launch.forceGhostMode")
-        guard let sharedContext = self.sharedContext else { return }
-        let _ = (sharedContext.activeAccountContexts |> take(1) |> deliverOnMainQueue).startStandalone(next: { primary, contexts, _ in
-            var targets = contexts.map { $0.1 }
-            if let primary, !targets.contains(where: { $0.account.id == primary.account.id }) {
-                targets.append(primary)
-            }
-            for ctx in targets {
-                try? ctx.account.network.ayuGhostMode.update { settings in
-                    settings.hideReadReceipts = true
-                    settings.hideOnline = true
-                    settings.hideTyping = true
-                    settings.hideUploadProgress = true
-                }
-            }
-        })
-    }
-
-    func application(_ application: UIApplication, performActionFor shortcutItem: UIApplicationShortcutItem, completionHandler: @escaping (Bool) -> Void) {
-        if shortcutItem.type == "com.nowzen.enterGhostMode" {
-            self.ayuEnableGhostModeForLaunch()
-            completionHandler(true)
-            return
-        }
-        completionHandler(false)
+        UserDefaults.standard.set(true, forKey: "nowzen.launch.enterGhostMode")
+        NotificationCenter.default.post(name: Notification.Name("Nowzen.EnterGhostModeShortcut"), object: nil)
     }
 
     func handleDidBecomeActive() {
@@ -177,6 +155,34 @@ def _enhance_app_delegate(src: Path) -> None:
         AyuVerifiedRegistry.shared.refresh()""",
         "quick_action_ghost_mode",
     )
+
+    text = path.read_text(encoding="utf-8")
+    if "performActionFor shortcutItem: UIApplicationShortcutItem" in text:
+        updated, count = re.subn(
+            r"(func\s+application\s*\([^)]*performActionFor\s+shortcutItem:\s*UIApplicationShortcutItem[^{]*\{)",
+            r'\1\n        if shortcutItem.type == "com.nowzen.enterGhostMode" {\n            self.ayuEnableGhostModeForLaunch()\n            completionHandler(true)\n            return\n        }',
+            text,
+            count=1,
+        )
+        if count == 0:
+            raise ValueError("Failed to inject into existing performActionFor shortcutItem in AppDelegate.swift")
+        path.write_text(updated, encoding="utf-8")
+    else:
+        _replace_once(
+            path,
+            "    func handleDidBecomeActive() {",
+            """    public func application(_ application: UIApplication, performActionFor shortcutItem: UIApplicationShortcutItem, completionHandler: @escaping (Bool) -> Void) {
+        if shortcutItem.type == "com.nowzen.enterGhostMode" {
+            self.ayuEnableGhostModeForLaunch()
+            completionHandler(true)
+            return
+        }
+        completionHandler(false)
+    }
+
+    func handleDidBecomeActive() {""",
+            "quick_action_perform_fallback",
+        )
 
 
 def _enhance_app_extras_defaults(src: Path) -> None:
@@ -198,6 +204,31 @@ def _enhance_app_extras_defaults(src: Path) -> None:
             if !AyuCustomization.hasColors, let firstPreset = AyuCustomization.presets.first {
                 AyuCustomization.apply(firstPreset)
             }
+        }
+        let applyGhostShortcut = { [weak sharedContext] in
+            guard let sharedContext else { return }
+            let _ = (sharedContext.activeAccountContexts |> take(1) |> deliverOnMainQueue).startStandalone(next: { primary, contexts, _ in
+                var targets = contexts.map { $0.1 }
+                if let primary, !targets.contains(where: { $0.account.id == primary.account.id }) {
+                    targets.append(primary)
+                }
+                for ctx in targets {
+                    try? ctx.account.network.ayuGhostMode.update { settings in
+                        settings.hideReadReceipts = true
+                        settings.hideOnline = true
+                        settings.hideTyping = true
+                        settings.hideUploadProgress = true
+                    }
+                }
+            })
+        }
+        if UserDefaults.standard.bool(forKey: "nowzen.launch.enterGhostMode") {
+            UserDefaults.standard.set(false, forKey: "nowzen.launch.enterGhostMode")
+            applyGhostShortcut()
+        }
+        let _ = NotificationCenter.default.addObserver(forName: Notification.Name("Nowzen.EnterGhostModeShortcut"), object: nil, queue: .main) { _ in
+            UserDefaults.standard.set(false, forKey: "nowzen.launch.enterGhostMode")
+            applyGhostShortcut()
         }
         NowzenOnlineTracker.shared.install(sharedContext: sharedContext)
         AyuAccountAccent.install(sharedContext: sharedContext)""",
@@ -280,6 +311,12 @@ def _enhance_chat_privacy_and_face_id(src: Path) -> None:
     )
 
     lock_path = src / "submodules/TelegramUI/Sources/AyuChatLock.swift"
+    _replace_once(
+        lock_path,
+        "import TelegramCore\n",
+        "import ObjectiveC\nimport SwiftSignalKit\nimport Postbox\nimport TelegramCore\nimport AccountContext\n",
+        "chat_lock_required_imports",
+    )
     _replace_once(
         lock_path,
         """extension ChatControllerImpl {
@@ -479,7 +516,7 @@ extension ChatControllerImpl {
         if autoDel { parts.append(ru ? "Имитация блока" : "Auto-delete") }
         let stopLabel = ru ? "Отменить" : "Stop"
         let fullTitle = parts.joined(separator: " · ") + " — " + stopLabel
-        button.configuration?.attributedTitle = AttributedString(fullTitle, attributes: AttributeContainer([.font: UIFont.systemFont(ofSize: 13.0, weight: .medium)]))
+        button.configuration?.attributedTitle = AttributedString(NSAttributedString(string: fullTitle, attributes: [.font: UIFont.systemFont(ofSize: 13.0, weight: .medium)]))
         button.sizeToFit()
         let topInset = self.view.safeAreaInsets.top + 52.0
         button.frame = CGRect(x: floor((self.view.bounds.width - button.bounds.width) / 2.0), y: topInset, width: button.bounds.width, height: 32.0)
@@ -772,7 +809,7 @@ def _enhance_compact_chat_list_and_activity_hook(src: Path) -> None:
     _replace_once(
         wg_path,
         """    public static var compactChatList: Bool { return bool("compactChatList") }""",
-        """    public static var compactChatList: Bool { return UserDefaults.standard.object(forKey: prefix + "compactChatList") as? Bool ?? true }""",
+        """    public static var compactChatList: Bool { return UserDefaults.standard.object(forKey: "ayu.wg.compactChatList") as? Bool ?? true }""",
         "default_compact_chat_list_enabled",
     )
 
