@@ -392,7 +392,7 @@ public final class NowzenChatSimulator {
     private struct Session {
         let mode: ActivityMode
         let endsAt: Date?
-        let timer: Timer
+        let timer: Foundation.Timer
     }
 
     private var sessions: [Int64: Session] = [:]
@@ -430,7 +430,7 @@ public final class NowzenChatSimulator {
             let _ = context.engine.messages.ayuSendSimulatedActivity(peerId: peerId, kind: mode.rawValue).startStandalone()
         }
         sendOnce()
-        let timer = Timer.scheduledTimer(withTimeInterval: 4.0, repeats: true) { _ in
+        let timer = Foundation.Timer.scheduledTimer(withTimeInterval: 4.0, repeats: true) { _ in
             sendOnce()
         }
         sessions[raw] = Session(mode: mode, endsAt: endsAt, timer: timer)
