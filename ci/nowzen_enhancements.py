@@ -132,17 +132,32 @@ def _enhance_app_delegate(src: Path) -> None:
             return
         }
         let ru = Locale.preferredLanguages.first?.hasPrefix("ru") == true
-        let ghostShortcut = UIApplicationShortcutItem(
+        var shortcuts: [UIApplicationShortcutItem] = []
+        if AyuDecoyState.isEnabled {
+            shortcuts.append(UIApplicationShortcutItem(
+                type: "com.nowzen.enterSimpleMode",
+                localizedTitle: ru ? "Войти в Simple Mode" : "Enter Simple Mode",
+                localizedSubtitle: ru ? "Обычный Telegram без модов" : "Clean Telegram without mods",
+                icon: UIApplicationShortcutIcon(systemImageName: "checkmark.shield"),
+                userInfo: nil
+            ))
+        }
+        shortcuts.append(UIApplicationShortcutItem(
             type: "com.nowzen.enterGhostMode",
             localizedTitle: ru ? "Войти в Ghost Mode" : "Enter Ghost Mode",
             localizedSubtitle: ru ? "Открыть без статуса «в сети»" : "Open without going online",
             icon: UIApplicationShortcutIcon(systemImageName: "eye.slash.fill"),
             userInfo: nil
-        )
+        ))
         var current = UIApplication.shared.shortcutItems ?? []
-        current.removeAll { $0.type == "com.nowzen.enterGhostMode" }
-        current.insert(ghostShortcut, at: 0)
-        UIApplication.shared.shortcutItems = current
+        current.removeAll { $0.type == "com.nowzen.enterGhostMode" || $0.type == "com.nowzen.enterSimpleMode" }
+        UIApplication.shared.shortcutItems = shortcuts + current
+    }
+
+    func ayuEnableSimpleModeForLaunch() {
+        UserDefaults.standard.set(true, forKey: AyuDecoyState.activeKey)
+        UIApplication.shared.shortcutItems = []
+        NotificationCenter.default.post(name: Notification.Name("Nowzen.EnterSimpleModeShortcut"), object: nil)
     }
 
     func ayuEnableGhostModeForLaunch() {
@@ -161,7 +176,7 @@ def _enhance_app_delegate(src: Path) -> None:
     if "performActionFor shortcutItem: UIApplicationShortcutItem" in text:
         updated, count = re.subn(
             r"(func\s+application\s*\([^)]*performActionFor\s+shortcutItem:\s*UIApplicationShortcutItem[^{]*\{)",
-            r'\1\n        if shortcutItem.type == "com.nowzen.enterGhostMode" {\n            self.ayuEnableGhostModeForLaunch()\n            completionHandler(true)\n            return\n        }',
+            r'\1\n        if shortcutItem.type == "com.nowzen.enterSimpleMode" {\n            self.ayuEnableSimpleModeForLaunch()\n            completionHandler(true)\n            return\n        }\n        if shortcutItem.type == "com.nowzen.enterGhostMode" {\n            self.ayuEnableGhostModeForLaunch()\n            completionHandler(true)\n            return\n        }',
             text,
             count=1,
         )
@@ -173,6 +188,11 @@ def _enhance_app_delegate(src: Path) -> None:
             path,
             "    func handleDidBecomeActive() {",
             """    public func application(_ application: UIApplication, performActionFor shortcutItem: UIApplicationShortcutItem, completionHandler: @escaping (Bool) -> Void) {
+        if shortcutItem.type == "com.nowzen.enterSimpleMode" {
+            self.ayuEnableSimpleModeForLaunch()
+            completionHandler(true)
+            return
+        }
         if shortcutItem.type == "com.nowzen.enterGhostMode" {
             self.ayuEnableGhostModeForLaunch()
             completionHandler(true)
@@ -230,6 +250,18 @@ def _enhance_app_extras_defaults(src: Path) -> None:
         let _ = NotificationCenter.default.addObserver(forName: Notification.Name("Nowzen.EnterGhostModeShortcut"), object: nil, queue: .main) { _ in
             UserDefaults.standard.set(false, forKey: "nowzen.launch.enterGhostMode")
             applyGhostShortcut()
+        }
+        let _ = NotificationCenter.default.addObserver(forName: Notification.Name("Nowzen.EnterSimpleModeShortcut"), object: nil, queue: .main) { [weak sharedContext] _ in
+            guard let sharedContext else { return }
+            let ru = sharedContext.currentPresentationData.with { $0 }.strings.baseLanguageCode.hasPrefix("ru")
+            let alert = UIAlertController(
+                title: "Simple Mode",
+                message: ru ? "Режим чистого Telegram включён. Перезапустите приложение, чтобы применить его полностью." : "Simple Mode enabled. Restart the app to apply cleanly.",
+                preferredStyle: .alert
+            )
+            alert.addAction(UIAlertAction(title: ru ? "Перезапустить" : "Restart", style: .default, handler: { _ in exit(0) }))
+            alert.addAction(UIAlertAction(title: ru ? "Позже" : "Later", style: .cancel))
+            sharedContext.applicationBindings.presentNativeController(alert)
         }
         NowzenOnlineTracker.shared.install(sharedContext: sharedContext)
         AyuAccountAccent.install(sharedContext: sharedContext)""",
@@ -511,8 +543,9 @@ extension ChatControllerImpl {
         let fullTitle = parts.joined(separator: " · ") + " — " + stopLabel
         button.configuration?.attributedTitle = AttributedString(NSAttributedString(string: fullTitle, attributes: [.font: UIFont.systemFont(ofSize: 13.0, weight: .medium)]))
         button.sizeToFit()
-        let topInset = self.view.safeAreaInsets.top + 52.0
-        button.frame = CGRect(x: floor((self.view.bounds.width - button.bounds.width) / 2.0), y: topInset, width: button.bounds.width, height: 32.0)
+        let bannerW = min(self.view.bounds.width - 32.0, button.bounds.width)
+        let bottomY = max(self.view.safeAreaInsets.top + 112.0, self.view.bounds.height - self.view.safeAreaInsets.bottom - 104.0)
+        button.frame = CGRect(x: floor((self.view.bounds.width - bannerW) / 2.0), y: bottomY, width: bannerW, height: 32.0)
         button.isHidden = false
         self.view.bringSubviewToFront(button)
     }
@@ -775,7 +808,7 @@ private func requestActivity(postbox: Postbox, network: Network, accountPeerId: 
         }
         button.isHidden = self.ayuSearchActive || self.chatListDisplayNode.searchDisplayController != nil || self.chatListDisplayNode.isEditing || (layout.inputHeight ?? 0.0) > 0.0
         let size: CGFloat = 44.0
-        let bottomOffset: CGFloat = (self.ayuComposeButton?.isHidden == false) ? 74.0 : 16.0
+        let bottomOffset: CGFloat = (self.ayuComposeButton?.isHidden == false) ? 148.0 : 88.0
         let frame = CGRect(
             x: layout.size.width - layout.safeInsets.right - size - 16.0,
             y: layout.size.height - layout.intrinsicInsets.bottom - size - bottomOffset,
@@ -783,6 +816,7 @@ private func requestActivity(postbox: Postbox, network: Network, accountPeerId: 
             height: size
         )
         transition.updateFrame(view: button, frame: frame)
+        self.chatListDisplayNode.view.bringSubviewToFront(button)
     }
 
     @objc private func ayuGhostListButtonPressed() {
@@ -1439,8 +1473,8 @@ def _enhance_settings_stability_and_grouping(src: Path) -> None:
             AyuCategoryItem(id: 2, symbol: "eye.trianglebadge.exclamationmark.fill", color: 0x262932, titleRu: "Тонкая настройка призрака", titleEn: "Ghost Mode+", subtitleRu: "Доп. параметры скрытности", subtitleEn: "Fine-tuning", open: page { ayuGhostModePlusController(context: $0) }, ghostPlus: true),
             AyuCategoryItem(id: 3, symbol: "person.crop.circle.badge.checkmark", color: 0x262932, titleRu: "Призрак по чатам", titleEn: "Ghost Mode by chat", subtitleRu: "Исключения для отдельных чатов", subtitleEn: "On or off in single chats", open: page { ayuGhostExceptionsController(context: $0) }),
             AyuCategoryItem(id: 4, symbol: "figure.walk.motion", color: 0x262932, titleRu: "Активность и следы", titleEn: "Activity & traces", subtitleRu: "Статусы, всегда онлайн, истории, номер", subtitleEn: "Statuses, always online, read locally, stories, number", open: page { ayuPrivacyPlusController(context: $0) }),
-            AyuCategoryItem(id: 6, symbol: "trash.fill", color: 0x262932, titleRu: "Отображение удалённых", titleEn: "Deleted", subtitleRu: "Полупрозрачность, метки и уведомления", subtitleEn: "Transparency, marks and notifications", open: page { ayuDeletedMessagesController(context: $0) }),
-            AyuCategoryItem(id: 5, symbol: "bell.and.waves.left.and.right.fill", color: 0x262932, titleRu: "Слежка, активность и мелочи", titleEn: "Tracker, activity & extras", subtitleRu: "Онлайн-трекер людей, уведомления о печати, ссылки", subtitleEn: "Online tracker, typing alerts, metadata, links", open: page { ayuExtrasController(context: $0) })
+            AyuCategoryItem(id: 5, symbol: "bell.and.waves.left.and.right.fill", color: 0x262932, titleRu: "Слежка, активность и мелочи", titleEn: "Tracker, activity & extras", subtitleRu: "Онлайн-трекер людей, уведомления о печати, ссылки", subtitleEn: "Online tracker, typing alerts, metadata, links", open: page { ayuExtrasController(context: $0) }),
+            AyuCategoryItem(id: 6, symbol: "trash.fill", color: 0x262932, titleRu: "Отображение удалённых", titleEn: "Deleted", subtitleRu: "Полупрозрачность, метки и уведомления", subtitleEn: "Transparency, marks and notifications", open: page { ayuDeletedMessagesController(context: $0) })
         ]""",
         "reorganize_privacy_category_items",
     )
@@ -1455,10 +1489,182 @@ def _enhance_settings_stability_and_grouping(src: Path) -> None:
         """    case .security:
         return [
             AyuCategoryItem(id: 51, symbol: "lock.shield.fill", color: 0x262932, titleRu: "Защита чатов и Face ID", titleEn: "Chat protection", subtitleRu: "Блокировка чатов Face ID, скрытые чаты", subtitleEn: "Face ID chats, hidden chats, screenshots", open: page { ayuChatProtectionController(context: $0) }),
-            AyuCategoryItem(id: 52, symbol: "theatermasks.fill", color: 0x262932, titleRu: "Чистый Telegram (приманка)", titleEn: "Decoy & hidden account", subtitleRu: "Скрыть моды или открыть второй аккаунт", subtitleEn: "Hide mods or use second account", open: page { ayuDecoySettingsController(context: $0) }),
+            AyuCategoryItem(id: 52, symbol: "checkmark.shield.fill", color: 0x262932, titleRu: "Чистый Telegram (Simple Mode)", titleEn: "Clean Telegram (Simple Mode)", subtitleRu: "Обычный Telegram без модов по кнопке на иконке", subtitleEn: "Clean Telegram without mods via app icon", open: page { ayuDecoySettingsController(context: $0) }),
             AyuCategoryItem(id: 53, symbol: "person.2.fill", color: 0x262932, titleRu: "Аккаунты", titleEn: "Accounts", subtitleRu: "Отдельные настройки Nowzen по аккаунтам", subtitleEn: "Nowzen settings per account", open: page { ayuAccountsSettingsController(context: $0) })
         ]""",
         "reorganize_security_category_items",
+    )
+    _replace_once(
+        cat_path,
+        """        for item in items {
+            let subtitle = ru ? item.subtitleRu : item.subtitleEn
+            entries.append(.link(1, item.id, item.icon, ru ? item.titleRu : item.titleEn, subtitle))
+        }
+        let data = ItemListPresentationData(presentationData)""",
+        """        for item in items {
+            let subtitle = ru ? item.subtitleRu : item.subtitleEn
+            entries.append(.link(1, item.id, item.icon, ru ? item.titleRu : item.titleEn, subtitle))
+        }
+        entries.sort()
+        let data = ItemListPresentationData(presentationData)""",
+        "sort_category_controller_entries",
+    )
+
+
+def _enhance_simple_mode(src: Path) -> None:
+    # 1. Disable old launch splash/passcode/fake-chat-list in AyuDecoyUI.swift so Simple Mode opens clean Telegram directly
+    decoy_ui = src / "submodules/TelegramUI/Sources/AyuDecoyUI.swift"
+    _replace_once(
+        decoy_ui,
+        """    func attach(window: UIWindow, sharedContext: SharedAccountContextImpl) {
+        self.window = window
+        self.sharedContext = sharedContext
+        if AyuDecoyState.isConfigured && !AyuDecoyState.codeRequired && !AyuDecoyState.isActive {
+            self.showSplash()
+        }
+        if AyuDecoyState.codeRequired && AyuDecoyState.isConfigured {
+            self.showLock()
+        } else if AyuDecoyState.isActive && AyuDecoyState.decoyAccountId == nil {
+            // A stand-in decoy that was open when the app closed without a code (not configured).
+            self.showFakeTelegram()
+        }
+    }""",
+        """    func attach(window: UIWindow, sharedContext: SharedAccountContextImpl) {
+        self.window = window
+        self.sharedContext = sharedContext
+    }""",
+        "simplify_decoy_coordinator_attach",
+    )
+
+    # 2. Rewrite AyuDecoySettingsController.swift into a clean Simple Mode toggle without codes or second-account traps
+    decoy_ctrl = src / "submodules/SettingsUI/Sources/AyuDecoySettingsController.swift"
+    decoy_ctrl.write_text(
+        """import Foundation
+import UIKit
+import Display
+import SwiftSignalKit
+import TelegramCore
+import TelegramPresentationData
+import PresentationDataUtils
+import ItemListUI
+import AccountContext
+
+private let nowzenSimpleModeChanged = Notification.Name("Nowzen.SimpleModeSettingsChanged")
+
+private enum NowzenSimpleModeRow: Int32 {
+    case header = 0
+    case enabled = 1
+    case activateNow = 2
+    case howHeader = 10
+    case how = 11
+}
+
+func ayuDecoySettingsController(context: AccountContext) -> ViewController {
+    let changed = Signal<Void, NoError> { subscriber in
+        subscriber.putNext(Void())
+        let observer = NotificationCenter.default.addObserver(forName: nowzenSimpleModeChanged, object: nil, queue: .main) { _ in
+            subscriber.putNext(Void())
+        }
+        return ActionDisposable { NotificationCenter.default.removeObserver(observer) }
+    }
+
+    let arguments = AyuSectionedArguments(open: { id in
+        let ru = context.sharedContext.currentPresentationData.with { $0 }.strings.baseLanguageCode.hasPrefix("ru")
+        if id == NowzenSimpleModeRow.activateNow.rawValue {
+            UserDefaults.standard.set(true, forKey: AyuDecoyState.activeKey)
+            UIApplication.shared.shortcutItems = []
+            let alert = UIAlertController(
+                title: "Simple Mode",
+                message: ru ? "Режим чистого Telegram включён. Перезапустите приложение, чтобы скрыть все функции Nowzen." : "Simple Mode enabled. Restart the app to hide all Nowzen features.",
+                preferredStyle: .alert
+            )
+            alert.addAction(UIAlertAction(title: ru ? "Перезапустить" : "Restart", style: .default, handler: { _ in exit(0) }))
+            alert.addAction(UIAlertAction(title: ru ? "Позже" : "Later", style: .cancel))
+            context.sharedContext.applicationBindings.presentNativeController(alert)
+        }
+    }, toggle: { id, value in
+        if id == NowzenSimpleModeRow.enabled.rawValue {
+            AyuDecoyState.isEnabled = value
+            NotificationCenter.default.post(name: nowzenSimpleModeChanged, object: nil)
+            let ru = Locale.preferredLanguages.first?.hasPrefix("ru") == true
+            var current = UIApplication.shared.shortcutItems ?? []
+            current.removeAll { $0.type == "com.nowzen.enterSimpleMode" }
+            if value && !AyuDecoyMode.isActive {
+                current.insert(UIApplicationShortcutItem(
+                    type: "com.nowzen.enterSimpleMode",
+                    localizedTitle: ru ? "Войти в Simple Mode" : "Enter Simple Mode",
+                    localizedSubtitle: ru ? "Обычный Telegram без модов" : "Clean Telegram without mods",
+                    icon: UIApplicationShortcutIcon(systemImageName: "checkmark.shield"),
+                    userInfo: nil
+                ), at: 0)
+            }
+            UIApplication.shared.shortcutItems = current
+        }
+    })
+
+    let signal = combineLatest(context.sharedContext.presentationData, changed)
+    |> deliverOnMainQueue
+    |> map { presentationData, _ -> (ItemListControllerState, (ItemListNodeState, Any)) in
+        let ru = presentationData.strings.baseLanguageCode.hasPrefix("ru")
+        let entries: [AyuSectionedEntry] = [
+            .header(1, NowzenSimpleModeRow.header.rawValue, ru ? "ЧИСТЫЙ TELEGRAM (SIMPLE MODE)" : "CLEAN TELEGRAM (SIMPLE MODE)"),
+            .toggle(1, NowzenSimpleModeRow.enabled.rawValue, AyuSettingsIcons.symbol("checkmark.shield.fill", color: UIColor(rgb: 0x262932)), ru ? "Разрешить Simple Mode" : "Enable Simple Mode", ru ? "Добавляет кнопку «Войти в Simple Mode» при зажатии иконки приложения" : "Adds \"Enter Simple Mode\" to the app icon quick actions", AyuDecoyState.isEnabled),
+            .link(1, NowzenSimpleModeRow.activateNow.rawValue, AyuSettingsIcons.symbol("power.circle.fill", color: UIColor(rgb: 0x262932)), ru ? "Включить Simple Mode сейчас" : "Activate Simple Mode now", ""),
+            .header(2, NowzenSimpleModeRow.howHeader.rawValue, ru ? "КАК ЭТО РАБОТАЕТ" : "HOW IT WORKS"),
+            .info(2, NowzenSimpleModeRow.how.rawValue, ru ? "1. Включите переключатель выше — при долгом нажатии на иконку приложения появится пункт «Войти в Simple Mode» (над Ghost Mode).\n\n2. В Simple Mode открывается ваш обычный Telegram без единого следа Nowzen (никаких кодов и паролей).\n\n3. Чтобы вернуть функции Nowzen: откройте обычные Настройки Telegram → нажмите 10 раз на пункт «Вопросы о Telegram» (Помощь) и перезапустите приложение." : "1. Turn on the switch above to add \"Enter Simple Mode\" to the app icon long-press menu.\n\n2. Simple Mode opens your regular Telegram with all Nowzen features hidden.\n\n3. To restore Nowzen: open Telegram Settings → tap \"Telegram FAQ\" (Help) 10 times and restart the app.")
+        ]
+        let data = ItemListPresentationData(presentationData)
+        let state = ItemListControllerState(presentationData: data, title: .text("Simple Mode"), leftNavigationButton: nil, rightNavigationButton: nil, backNavigationButton: ItemListBackButton(title: presentationData.strings.Common_Back))
+        return (state, (ItemListNodeState(presentationData: data, entries: entries, style: .blocks, animateChanges: true), arguments))
+    }
+    return ItemListController(context: context, state: signal)
+}
+""",
+        encoding="utf-8",
+    )
+
+    # 3. In PeerInfoSettingsItems.swift: tapping "Telegram FAQ" (section 11, id 1) 10 times exits Simple Mode
+    settings_items = src / "submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoSettingsItems.swift"
+    _replace_once(
+        settings_items,
+        """    var result: [(AnyHashable, [PeerInfoScreenItem])] = []
+    for section in SettingsSection.allCases {""",
+        """    if AyuDecoyMode.isActive {
+        for section in SettingsSection.allCases where section.rawValue == 11 {
+            if var list = items[section] {
+                for idx in list.indices {
+                    if let disclosure = list[idx] as? PeerInfoScreenDisclosureItem, disclosure.id == 1 {
+                        let origAction = disclosure.action
+                        list[idx] = PeerInfoScreenDisclosureItem(id: disclosure.id, label: disclosure.label, text: disclosure.text, icon: disclosure.icon, action: {
+                            let tapsKey = "nowzen.simpleMode.exitTaps"
+                            let count = UserDefaults.standard.integer(forKey: tapsKey) + 1
+                            UserDefaults.standard.set(count, forKey: tapsKey)
+                            if count >= 10 {
+                                UserDefaults.standard.set(0, forKey: tapsKey)
+                                UserDefaults.standard.set(false, forKey: AyuDecoyState.activeKey)
+                                let ru = presentationData.strings.baseLanguageCode.hasPrefix("ru")
+                                let alert = UIAlertController(
+                                    title: "Nowzen",
+                                    message: ru ? "Функции Nowzen снова включены. Перезапустите приложение, чтобы они появились." : "Nowzen features restored. Restart the app to apply.",
+                                    preferredStyle: .alert
+                                )
+                                alert.addAction(UIAlertAction(title: ru ? "Перезапустить" : "Restart", style: .default, handler: { _ in exit(0) }))
+                                alert.addAction(UIAlertAction(title: ru ? "Позже" : "Later", style: .cancel))
+                                context.sharedContext.applicationBindings.presentNativeController(alert)
+                            } else {
+                                origAction()
+                            }
+                        })
+                    }
+                }
+                items[section] = list
+            }
+        }
+    }
+
+    var result: [(AnyHashable, [PeerInfoScreenItem])] = []
+    for section in SettingsSection.allCases {""",
+        "exit_simple_mode_on_10_faq_taps",
     )
 
 
@@ -1474,3 +1680,4 @@ def apply_nowzen_enhancements(src: Path) -> None:
     _enhance_profile_items(src)
     _enhance_message_shot_native_look(src)
     _enhance_settings_stability_and_grouping(src)
+    _enhance_simple_mode(src)
