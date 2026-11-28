@@ -10,8 +10,8 @@ on:
       configuration:
         description: Native build configuration (release_arm64 is the small optimized IPA; debug_arm64 compiles faster but is ~500 MB)
         type: choice
-        default: debug_arm64
-        options: [debug_arm64, release_arm64, debug_sim_arm64]
+        default: release_arm64
+        options: [release_arm64, debug_arm64, debug_sim_arm64]
       native_build:
         description: Run the full native build after source checks
         type: boolean
@@ -29,7 +29,7 @@ concurrency:
 env:
   PYTHONUNBUFFERED: "1"
   AYU_SKIP_DSYM: "1"
-  CONFIGURATION: ${{ inputs.configuration || 'debug_arm64' }}
+  CONFIGURATION: ${{ inputs.configuration || 'release_arm64' }}
 
 jobs:
   build:
@@ -152,26 +152,20 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          APP_VERSION=$(python3 - <<'PY'
-          import plistlib, zipfile
-          with zipfile.ZipFile("telegram/artifacts/port/Nowzen.ipa") as zf:
-              info = plistlib.loads(zf.read("Payload/Telegram.app/Info.plist"))
-          print(info.get("CFBundleShortVersionString", "1.0.0"))
-          PY
-          )
-          TAG="v${APP_VERSION}-b${GITHUB_RUN_NUMBER}"
-          IPA_FILE="Nowzen-${TAG}.ipa"
+          APP_VERSION="13.2.0"
+          TAG="v${APP_VERSION}"
+          IPA_FILE="Nowzen-${APP_VERSION}.ipa"
           cp "telegram/artifacts/port/Nowzen.ipa" "$IPA_FILE"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "$IPA_FILE" --clobber
           else
             gh release create "$TAG" "$IPA_FILE" \
               --target "$GITHUB_SHA" \
-              --title "Nowzen ${APP_VERSION} (build ${GITHUB_RUN_NUMBER})" \
-              --notes "Automated build #${GITHUB_RUN_NUMBER} from \`${GITHUB_SHA}\`." \
+              --title "Nowzen ${APP_VERSION}" \
+              --notes "Nowzen ${APP_VERSION} (Release build #${GITHUB_RUN_NUMBER}, commit \`${GITHUB_SHA}\`)." \
               --latest
           fi
-          node altstore/update-source.mjs "$APP_VERSION" "$GITHUB_RUN_NUMBER" "$TAG" "$IPA_FILE" "Nowzen ${APP_VERSION} (build ${GITHUB_RUN_NUMBER})"
+          node altstore/update-source.mjs "$APP_VERSION" "$GITHUB_RUN_NUMBER" "$TAG" "$IPA_FILE" "Nowzen ${APP_VERSION} — полноценный релиз"
           rm -f "$IPA_FILE"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
