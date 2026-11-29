@@ -1688,7 +1688,7 @@ func ayuDecoySettingsController(context: AccountContext) -> ViewController {
         for section in SettingsSection.allCases where section.rawValue == 11 {
             if var list = items[section] {
                 for idx in list.indices {
-                    if let disclosure = list[idx] as? PeerInfoScreenDisclosureItem, disclosure.id == 1 {
+                    if let disclosure = list[idx] as? PeerInfoScreenDisclosureItem, disclosure.id == AnyHashable(1) {
                         let origAction = disclosure.action
                         list[idx] = PeerInfoScreenDisclosureItem(id: disclosure.id, label: disclosure.label, text: disclosure.text, icon: disclosure.icon, action: {
                             let tapsKey = "nowzen.simpleMode.exitTaps"
@@ -1707,7 +1707,7 @@ func ayuDecoySettingsController(context: AccountContext) -> ViewController {
                                 alert.addAction(UIAlertAction(title: ru ? "Позже" : "Later", style: .cancel))
                                 context.sharedContext.applicationBindings.presentNativeController(alert)
                             } else {
-                                origAction()
+                                origAction?()
                             }
                         })
                     }
