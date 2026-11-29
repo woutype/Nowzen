@@ -2068,7 +2068,7 @@ public enum AyuDecoyMode {""",
         "disable_local_premium_emoji_rewrite_in_simple_mode",
     )
 
-    account_ctx_path = src / "submodules/AccountContext/Sources/AccountContextImpl.swift"
+    account_ctx_path = src / "submodules/TelegramUI/Sources/AccountContext.swift"
     _replace_once(
         account_ctx_path,
         """            let serverPremium = peer?.isServerPremium ?? false
