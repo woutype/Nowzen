@@ -17,6 +17,15 @@
       "screenshots": [],
       "versions": [
         {
+          "version": "13.2.0",
+          "buildVersion": "26",
+          "date": "2026-11-29T07:51:24Z",
+          "localizedDescription": "Nowzen 13.2.0 — полноценный релиз",
+          "downloadURL": "https://github.com/woutype/Nowzen/releases/download/v13.2.0/Nowzen-13.2.0.ipa",
+          "size": 106691893,
+          "minOSVersion": "15.0"
+        },
+        {
           "version": "13.1.1",
           "buildVersion": "21",
           "date": "2026-11-28T19:36:18Z",
