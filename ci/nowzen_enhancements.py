@@ -2199,9 +2199,9 @@ def _enhance_timed_send_and_delayed_ghost(src: Path) -> None:
 
     _replace_once(
         chat_ctrl_path,
-        """        // Look-alike names, fake support and very new accounts (non-contacts only).
+        """        // Look-alike names and fake support (non-contacts only).
         self.ayuCheckPeerName()""",
-        """        // Look-alike names, fake support and very new accounts (non-contacts only).
+        """        // Look-alike names and fake support (non-contacts only).
         self.ayuCheckPeerName()
         self.nowzenInstallScheduledToastObserverIfNeeded()""",
         "chat_controller_scheduled_toast_hook",
