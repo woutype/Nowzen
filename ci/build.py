@@ -14,6 +14,7 @@ import zipfile
 from build_logging import run_logged_build
 import python_support
 import legacy_icons
+import ipa_version
 
 parser = argparse.ArgumentParser()
 parser.add_argument("source", type=Path)
@@ -112,6 +113,10 @@ if python_archive is not None:
 if args.phase == "port":
     legacy = legacy_icons.package(ipa, source, port_root / "assets/branding/voidgram")
     print(f"Legacy launcher icons: {len(legacy)}")
+    app_version = os.environ.get("NOWZEN_APP_VERSION", "").strip()
+    if app_version:
+        stamped = ipa_version.stamp(ipa, app_version)
+        print(f"Stamped CFBundleShortVersionString={app_version} in {len(stamped)} Info.plist(s)")
 
 with zipfile.ZipFile(ipa) as archive:
     bundle_bytes = sum(item.file_size for item in archive.infolist())

@@ -30,6 +30,7 @@ env:
   PYTHONUNBUFFERED: "1"
   AYU_SKIP_DSYM: "1"
   CONFIGURATION: ${{ inputs.configuration || 'release_arm64' }}
+  NOWZEN_APP_VERSION: "13.2.0"
 
 jobs:
   build:
@@ -152,7 +153,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          APP_VERSION="13.2.0"
+          APP_VERSION="${NOWZEN_APP_VERSION}"
           TAG="v${APP_VERSION}"
           IPA_FILE="Nowzen-${APP_VERSION}.ipa"
           cp "telegram/artifacts/port/Nowzen.ipa" "$IPA_FILE"
