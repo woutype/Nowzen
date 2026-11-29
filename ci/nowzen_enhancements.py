@@ -519,6 +519,8 @@ enum NowzenGhostViewedLog {
     }
 }
 
+private var nowzenScheduledToastKey: UInt8 = 0
+
 extension ChatControllerImpl {
     private var ayuIsAuthenticatingLock: Bool {
         get { (objc_getAssociatedObject(self, &ayuChatLockAuthenticatingKey) as? Bool) ?? false }
@@ -533,6 +535,40 @@ extension ChatControllerImpl {
     private var nowzenSimCancelBanner: UIButton? {
         get { objc_getAssociatedObject(self, &ayuChatSimBannerKey) as? UIButton }
         set { objc_setAssociatedObject(self, &ayuChatSimBannerKey, newValue, .OBJC_ASSOCIATION_RETAIN_NONATOMIC) }
+    }
+
+    private var nowzenScheduledToastObserver: NSObjectProtocol? {
+        get { objc_getAssociatedObject(self, &nowzenScheduledToastKey) as? NSObjectProtocol }
+        set { objc_setAssociatedObject(self, &nowzenScheduledToastKey, newValue, .OBJC_ASSOCIATION_RETAIN_NONATOMIC) }
+    }
+
+    func nowzenInstallScheduledToastObserverIfNeeded() {
+        guard self.nowzenScheduledToastObserver == nil else { return }
+        self.nowzenScheduledToastObserver = NotificationCenter.default.addObserver(forName: Notification.Name("Nowzen.MessageScheduledToast"), object: nil, queue: .main) { [weak self] note in
+            guard let self, self.isViewLoaded, self.view.window != nil else { return }
+            let delay = (note.userInfo?["delay"] as? Int32) ?? 30
+            let ru = self.presentationData.strings.baseLanguageCode.hasPrefix("ru")
+            let text = ru ? "Отправлено в отложенные (через \\(delay) сек)" : "Moved to Scheduled Messages (\\(delay)s)"
+            let label = UILabel()
+            label.text = text
+            label.font = .systemFont(ofSize: 13.0, weight: .semibold)
+            label.textColor = UIColor(rgb: 0xECEEF4)
+            label.backgroundColor = UIColor(rgb: 0x1E2027).withAlphaComponent(0.94)
+            label.textAlignment = .center
+            label.layer.cornerRadius = 16.0
+            label.layer.cornerCurve = .continuous
+            label.layer.borderWidth = 1.0 / UIScreen.main.scale
+            label.layer.borderColor = UIColor.white.withAlphaComponent(0.16).cgColor
+            label.clipsToBounds = true
+            label.alpha = 0.0
+            let width = min(self.view.bounds.width - 32.0, 290.0)
+            label.frame = CGRect(x: (self.view.bounds.width - width) * 0.5, y: self.view.safeAreaInsets.top + 52.0, width: width, height: 32.0)
+            self.view.addSubview(label)
+            UIView.animate(withDuration: 0.2) { label.alpha = 1.0 }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) {
+                UIView.animate(withDuration: 0.25, animations: { label.alpha = 0.0 }) { _ in label.removeFromSuperview() }
+            }
+        }
     }
 
     func nowzenUpdateSimulationBanner() {
@@ -2205,44 +2241,6 @@ def _enhance_timed_send_and_delayed_ghost(src: Path) -> None:
         self.ayuCheckPeerName()
         self.nowzenInstallScheduledToastObserverIfNeeded()""",
         "chat_controller_scheduled_toast_hook",
-    )
-
-    _replace_once(
-        chat_ctrl_path,
-        """    private var ayuStoryWarningAccepted = false""",
-        """    private var nowzenScheduledToastObserver: NSObjectProtocol?
-
-    private func nowzenInstallScheduledToastObserverIfNeeded() {
-        guard self.nowzenScheduledToastObserver == nil else { return }
-        self.nowzenScheduledToastObserver = NotificationCenter.default.addObserver(forName: Notification.Name("Nowzen.MessageScheduledToast"), object: nil, queue: .main) { [weak self] note in
-            guard let self, self.isViewLoaded, self.view.window != nil else { return }
-            let delay = (note.userInfo?["delay"] as? Int32) ?? 30
-            let ru = self.presentationData.strings.baseLanguageCode.hasPrefix("ru")
-            let text = ru ? "Отправлено в отложенные (через \\(delay) сек)" : "Moved to Scheduled Messages (\\(delay)s)"
-            let label = UILabel()
-            label.text = text
-            label.font = .systemFont(ofSize: 13.0, weight: .semibold)
-            label.textColor = UIColor(rgb: 0xECEEF4)
-            label.backgroundColor = UIColor(rgb: 0x1E2027).withAlphaComponent(0.94)
-            label.textAlignment = .center
-            label.layer.cornerRadius = 16.0
-            label.layer.cornerCurve = .continuous
-            label.layer.borderWidth = 1.0 / UIScreen.main.scale
-            label.layer.borderColor = UIColor.white.withAlphaComponent(0.16).cgColor
-            label.clipsToBounds = true
-            label.alpha = 0.0
-            let width = min(self.view.bounds.width - 32.0, 290.0)
-            label.frame = CGRect(x: (self.view.bounds.width - width) * 0.5, y: self.view.safeAreaInsets.top + 52.0, width: width, height: 32.0)
-            self.view.addSubview(label)
-            UIView.animate(withDuration: 0.2) { label.alpha = 1.0 }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) {
-                UIView.animate(withDuration: 0.25, animations: { label.alpha = 0.0 }) { _ in label.removeFromSuperview() }
-            }
-        }
-    }
-
-    private var ayuStoryWarningAccepted = false""",
-        "chat_controller_scheduled_toast_impl",
     )
 
     # 3. In EnqueueMessage.swift: schedule all message types in Ghost delayed send + handle Timed Auto-Delete
