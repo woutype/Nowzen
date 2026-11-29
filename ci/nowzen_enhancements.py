@@ -497,6 +497,28 @@ public final class NowzenChatSimulator {
     }
 }
 
+enum NowzenGhostViewedLog {
+    private static let key = "nowzen.ghost.viewedChats"
+    private static var lastPeer: Int64 = 0
+    private static var lastTime: TimeInterval = 0
+
+    static func record(peerId: Int64, title: String) {
+        let now = Date().timeIntervalSince1970
+        if peerId == self.lastPeer && now - self.lastTime < 60.0 {
+            return
+        }
+        self.lastPeer = peerId
+        self.lastTime = now
+        var list = (UserDefaults.standard.array(forKey: self.key) as? [[String: Any]]) ?? []
+        list.removeAll { ($0["peerId"] as? Int64) == peerId }
+        list.insert(["peerId": peerId, "title": title, "date": now], at: 0)
+        if list.count > 100 {
+            list = Array(list.prefix(100))
+        }
+        UserDefaults.standard.set(list, forKey: self.key)
+    }
+}
+
 extension ChatControllerImpl {
     private var ayuIsAuthenticatingLock: Bool {
         get { (objc_getAssociatedObject(self, &ayuChatLockAuthenticatingKey) as? Bool) ?? false }
@@ -706,8 +728,12 @@ def _enhance_ghost_mode_stories_and_chat_buttons(src: Path) -> None:
             self.nowzenSimBarButton = simBtn
             rightBarButtons.insert(simBtn, at: 0)
             self.nowzenUpdateSimulationBanner()
+            if self.context.account.network.ayuGhostMode.current.isActive(inPeer: simPeerId.toInt64()) {
+                let title = presentationInterfaceState.renderedPeer?.peer?.debugDisplayTitle ?? "Chat"
+                NowzenGhostViewedLog.record(peerId: simPeerId.toInt64(), title: title)
+            }
         }
-        if case .standard(.default) = self.mode, presentationInterfaceState.interfaceState.selectionState == nil, let ghostPeerId = self.chatLocation.peerId, ghostPeerId.namespace != Namespaces.Peer.SecretChat, UserDefaults.standard.bool(forKey: "ayu.chat.showHeaderGhostButton") && self.context.account.network.ayuGhostMode.current.appearance.showGhostButton {""",
+        if case .standard(.default) = self.mode, presentationInterfaceState.interfaceState.selectionState == nil, let ghostPeerId = self.chatLocation.peerId, ghostPeerId.namespace != Namespaces.Peer.SecretChat, !AyuDecoyMode.isActive, self.context.account.network.ayuGhostMode.current.appearance.showGhostButton {""",
         "chat_header_sim_button_and_hide_per_chat_ghost",
     )
 
@@ -792,7 +818,75 @@ private func requestActivity(postbox: Postbox, network: Network, accountPeerId: 
     _replace_once(
         cl_path,
         """    private func updateAyuComposeButton(layout: ContainerViewLayout, transition: ContainedViewLayoutTransition) {""",
-        """    private func updateAyuGhostListButton(layout: ContainerViewLayout, transition: ContainedViewLayoutTransition) {
+        """    private final class NowzenGhostViewedListController: UITableViewController {
+        private var items: [[String: Any]]
+        private let russian: Bool
+        private let onClear: () -> Void
+        private let onSelectPeer: (Int64) -> Void
+
+        init(items: [[String: Any]], russian: Bool, onClear: @escaping () -> Void, onSelectPeer: @escaping (Int64) -> Void) {
+            self.items = items
+            self.russian = russian
+            self.onClear = onClear
+            self.onSelectPeer = onSelectPeer
+            super.init(style: .insetGrouped)
+        }
+
+        required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+        override func viewDidLoad() {
+            super.viewDidLoad()
+            self.title = self.russian ? "Просмотренные в Ghost Mode" : "Viewed in Ghost Mode"
+            self.navigationItem.leftBarButtonItem = UIBarButtonItem(title: self.russian ? "Закрыть" : "Close", style: .done, target: self, action: #selector(self.closePressed))
+            if !self.items.isEmpty {
+                self.navigationItem.rightBarButtonItem = UIBarButtonItem(title: self.russian ? "Очистить" : "Clear", style: .plain, target: self, action: #selector(self.clearPressed))
+            }
+        }
+
+        @objc private func closePressed() { self.dismiss(animated: true) }
+
+        @objc private func clearPressed() {
+            self.items = []
+            self.onClear()
+            self.navigationItem.rightBarButtonItem = nil
+            self.tableView.reloadData()
+        }
+
+        override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
+            return max(1, self.items.count)
+        }
+
+        override func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
+            let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
+            if self.items.isEmpty {
+                cell.textLabel?.text = self.russian ? "Пока нет просмотренных чатов" : "No chats viewed in Ghost Mode yet"
+                cell.textLabel?.textColor = .secondaryLabel
+                cell.selectionStyle = .none
+                return cell
+            }
+            let item = self.items[indexPath.row]
+            cell.textLabel?.text = (item["title"] as? String) ?? "Chat"
+            if let ts = item["date"] as? Double {
+                let df = DateFormatter()
+                df.dateStyle = .short
+                df.timeStyle = .short
+                cell.detailTextLabel?.text = df.string(from: Date(timeIntervalSince1970: ts))
+                cell.detailTextLabel?.textColor = .secondaryLabel
+            }
+            cell.accessoryType = .disclosureIndicator
+            return cell
+        }
+
+        override func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+            tableView.deselectRow(at: indexPath, animated: true)
+            guard !self.items.isEmpty, let peerId = self.items[indexPath.row]["peerId"] as? Int64 else { return }
+            self.dismiss(animated: true) {
+                self.onSelectPeer(peerId)
+            }
+        }
+    }
+
+    private func updateAyuGhostListButton(layout: ContainerViewLayout, transition: ContainedViewLayoutTransition) {
         guard case .chatList(.root) = self.location, !AyuDecoyMode.isActive else {
             self.ayuGhostListButton?.isHidden = true
             return
@@ -802,44 +896,115 @@ private func requestActivity(postbox: Postbox, network: Network, accountPeerId: 
             button = current
         } else {
             button = UIButton(type: .system)
-            button.layer.cornerRadius = 22.0
+            button.layer.cornerRadius = 18.0
             button.layer.cornerCurve = .continuous
             button.layer.borderWidth = 1.0 / UIScreen.main.scale
             button.addTarget(self, action: #selector(self.ayuGhostListButtonPressed), for: .touchUpInside)
+            let longPress = UILongPressGestureRecognizer(target: self, action: #selector(self.ayuGhostListButtonLongPressed(_:)))
+            longPress.minimumPressDuration = 0.4
+            button.addGestureRecognizer(longPress)
             self.chatListDisplayNode.view.addSubview(button)
             self.ayuGhostListButton = button
         }
         let active = self.context.account.network.ayuGhostMode.current.isActive
-        let iconName = active ? "eye.slash.fill" : "eye"
-        button.setImage(UIImage(systemName: iconName, withConfiguration: UIImage.SymbolConfiguration(pointSize: 17.0, weight: .medium)), for: .normal)
+        button.setImage(self.nowzenGhostIcon(filled: active, size: 18.0), for: .normal)
         if active {
             button.backgroundColor = UIColor(rgb: 0xECEEF4)
             button.tintColor = UIColor(rgb: 0x121317)
             button.layer.borderColor = UIColor.white.withAlphaComponent(0.4).cgColor
             button.layer.shadowColor = UIColor.white.cgColor
             button.layer.shadowOpacity = 0.22
-            button.layer.shadowRadius = 10.0
+            button.layer.shadowRadius = 8.0
             button.layer.shadowOffset = .zero
         } else {
-            button.backgroundColor = UIColor(rgb: 0x1E2027).withAlphaComponent(0.94)
+            button.backgroundColor = UIColor(rgb: 0x1E2027).withAlphaComponent(0.92)
             button.tintColor = UIColor(rgb: 0x9EA4B3)
-            button.layer.borderColor = UIColor(white: 1.0, alpha: 0.12).cgColor
+            button.layer.borderColor = UIColor(white: 1.0, alpha: 0.14).cgColor
             button.layer.shadowColor = UIColor.black.cgColor
-            button.layer.shadowOpacity = 0.25
-            button.layer.shadowRadius = 6.0
-            button.layer.shadowOffset = CGSize(width: 0.0, height: 3.0)
+            button.layer.shadowOpacity = 0.22
+            button.layer.shadowRadius = 4.0
+            button.layer.shadowOffset = CGSize(width: 0.0, height: 2.0)
         }
         button.isHidden = self.ayuSearchActive || self.chatListDisplayNode.searchDisplayController != nil || self.chatListDisplayNode.isEditing || (layout.inputHeight ?? 0.0) > 0.0
-        let size: CGFloat = 44.0
-        let bottomOffset: CGFloat = (self.ayuComposeButton?.isHidden == false) ? 148.0 : 88.0
+        let size: CGFloat = 36.0
+        let topY = max(layout.safeInsets.top, 20.0) + 4.0
         let frame = CGRect(
-            x: layout.size.width - layout.safeInsets.right - size - 16.0,
-            y: layout.size.height - layout.intrinsicInsets.bottom - size - bottomOffset,
+            x: layout.size.width - layout.safeInsets.right - size - 108.0,
+            y: topY,
             width: size,
             height: size
         )
         transition.updateFrame(view: button, frame: frame)
         self.chatListDisplayNode.view.bringSubviewToFront(button)
+    }
+
+    private func nowzenGhostIcon(filled: Bool, size: CGFloat) -> UIImage {
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: size, height: size))
+        let img = renderer.image { ctx in
+            let w = size
+            let h = size
+            let body = UIBezierPath()
+            body.move(to: CGPoint(x: w * 0.20, y: h * 0.84))
+            body.addLine(to: CGPoint(x: w * 0.20, y: h * 0.44))
+            body.addCurve(to: CGPoint(x: w * 0.50, y: h * 0.12), controlPoint1: CGPoint(x: w * 0.20, y: h * 0.24), controlPoint2: CGPoint(x: w * 0.33, y: h * 0.12))
+            body.addCurve(to: CGPoint(x: w * 0.80, y: h * 0.44), controlPoint1: CGPoint(x: w * 0.67, y: h * 0.12), controlPoint2: CGPoint(x: w * 0.80, y: h * 0.24))
+            body.addLine(to: CGPoint(x: w * 0.80, y: h * 0.84))
+            body.addQuadCurve(to: CGPoint(x: w * 0.65, y: h * 0.76), controlPoint: CGPoint(x: w * 0.72, y: h * 0.90))
+            body.addQuadCurve(to: CGPoint(x: w * 0.50, y: h * 0.84), controlPoint: CGPoint(x: w * 0.57, y: h * 0.72))
+            body.addQuadCurve(to: CGPoint(x: w * 0.35, y: h * 0.76), controlPoint: CGPoint(x: w * 0.43, y: h * 0.90))
+            body.addQuadCurve(to: CGPoint(x: w * 0.20, y: h * 0.84), controlPoint: CGPoint(x: w * 0.27, y: h * 0.72))
+            body.close()
+
+            UIColor.white.setStroke()
+            UIColor.white.setFill()
+            if filled {
+                body.fill()
+                ctx.cgContext.setBlendMode(.clear)
+                let eyeR = w * 0.075
+                UIBezierPath(ovalIn: CGRect(x: w * 0.38 - eyeR, y: h * 0.44 - eyeR, width: eyeR * 2, height: eyeR * 2)).fill()
+                UIBezierPath(ovalIn: CGRect(x: w * 0.62 - eyeR, y: h * 0.44 - eyeR, width: eyeR * 2, height: eyeR * 2)).fill()
+            } else {
+                body.lineWidth = 1.65
+                body.lineJoinStyle = .round
+                body.stroke()
+                let eyeR = w * 0.065
+                UIBezierPath(ovalIn: CGRect(x: w * 0.38 - eyeR, y: h * 0.44 - eyeR, width: eyeR * 2, height: eyeR * 2)).fill()
+                UIBezierPath(ovalIn: CGRect(x: w * 0.62 - eyeR, y: h * 0.44 - eyeR, width: eyeR * 2, height: eyeR * 2)).fill()
+            }
+        }
+        return img.withRenderingMode(.alwaysTemplate)
+    }
+
+    @objc private func ayuGhostListButtonLongPressed(_ gesture: UILongPressGestureRecognizer) {
+        guard gesture.state == .began else { return }
+        let ru = self.presentationData.strings.baseLanguageCode.hasPrefix("ru")
+        let sheet = UIAlertController(title: "Ghost Mode", message: nil, preferredStyle: .actionSheet)
+        sheet.addAction(UIAlertAction(title: ru ? "Просмотренные в Ghost Mode" : "Viewed in Ghost Mode", style: .default, handler: { [weak self] _ in
+            self?.nowzenPresentGhostViewedHistory()
+        }))
+        let active = self.context.account.network.ayuGhostMode.current.isActive
+        sheet.addAction(UIAlertAction(title: active ? (ru ? "Выключить Ghost Mode" : "Turn off Ghost Mode") : (ru ? "Включить Ghost Mode" : "Turn on Ghost Mode"), style: .default, handler: { [weak self] _ in
+            self?.ayuGhostListButtonPressed()
+        }))
+        sheet.addAction(UIAlertAction(title: ru ? "Отмена" : "Cancel", style: .cancel))
+        self.context.sharedContext.applicationBindings.presentNativeController(sheet)
+    }
+
+    private func nowzenPresentGhostViewedHistory() {
+        let ru = self.presentationData.strings.baseLanguageCode.hasPrefix("ru")
+        let raw = (UserDefaults.standard.array(forKey: "nowzen.ghost.viewedChats") as? [[String: Any]]) ?? []
+        let vc = NowzenGhostViewedListController(items: raw, russian: ru, onClear: {
+            UserDefaults.standard.removeObject(forKey: "nowzen.ghost.viewedChats")
+        }, onSelectPeer: { [weak self] peerIdInt in
+            guard let self, let nav = self.navigationController as? NavigationController else { return }
+            let _ = (self.context.engine.data.get(TelegramEngine.EngineData.Item.Peer.Peer(id: PeerId(peerIdInt)))
+            |> deliverOnMainQueue).start(next: { peer in
+                guard let peer else { return }
+                self.context.sharedContext.navigateToChatController(NavigateToChatControllerParams(navigationController: nav, context: self.context, chatLocation: .peer(peer)))
+            })
+        })
+        let nav = UINavigationController(rootViewController: vc)
+        self.context.sharedContext.applicationBindings.presentNativeController(nav)
     }
 
     @objc private func ayuGhostListButtonPressed() {
@@ -1666,7 +1831,7 @@ func ayuDecoySettingsController(context: AccountContext) -> ViewController {
             .toggle(1, NowzenSimpleModeRow.enabled.rawValue, AyuSettingsIcons.symbol("checkmark.shield.fill", color: UIColor(rgb: 0x262932)), ru ? "Разрешить Simple Mode" : "Enable Simple Mode", ru ? "Добавляет кнопку «Войти в Simple Mode» при зажатии иконки приложения" : "Adds \"Enter Simple Mode\" to the app icon quick actions", AyuDecoyState.isEnabled),
             .link(1, NowzenSimpleModeRow.activateNow.rawValue, AyuSettingsIcons.symbol("power.circle.fill", color: UIColor(rgb: 0x262932)), ru ? "Включить Simple Mode сейчас" : "Activate Simple Mode now", ""),
             .header(2, NowzenSimpleModeRow.howHeader.rawValue, ru ? "КАК ЭТО РАБОТАЕТ" : "HOW IT WORKS"),
-            .info(2, NowzenSimpleModeRow.how.rawValue, ru ? "1. Включите переключатель выше — при долгом нажатии на иконку приложения появится пункт «Войти в Simple Mode» (над Ghost Mode).\n\n2. В Simple Mode открывается ваш обычный Telegram без единого следа Nowzen (никаких кодов и паролей).\n\n3. Чтобы вернуть функции Nowzen: откройте обычные Настройки Telegram → нажмите 10 раз на пункт «Вопросы о Telegram» (Помощь) и перезапустите приложение." : "1. Turn on the switch above to add \"Enter Simple Mode\" to the app icon long-press menu.\n\n2. Simple Mode opens your regular Telegram with all Nowzen features hidden.\n\n3. To restore Nowzen: open Telegram Settings → tap \"Telegram FAQ\" (Help) 10 times and restart the app.")
+            .info(2, NowzenSimpleModeRow.how.rawValue, ru ? "1. Включите переключатель выше — при долгом нажатии на иконку приложения появится пункт «Войти в Simple Mode» (над Ghost Mode).\n\n2. В Simple Mode открывается ваш обычный Telegram без единого следа Nowzen (никаких кодов и паролей).\n\n3. Чтобы вернуть функции Nowzen: откройте обычные Настройки Telegram → «Задать вопрос» (Помощь) → в открывшемся окне нажмите 10 раз на слово «Telegram» в тексте и перезапустите приложение." : "1. Turn on the switch above to add \"Enter Simple Mode\" to the app icon long-press menu.\n\n2. Simple Mode opens your regular Telegram with all Nowzen features hidden.\n\n3. To restore Nowzen: open Telegram Settings → \"Ask a Question\" (Help) → tap the word \"Telegram\" 10 times inside the popup text and restart the app.")
         ]
         let data = ItemListPresentationData(presentationData)
         let state = ItemListControllerState(presentationData: data, title: .text("Simple Mode"), leftNavigationButton: nil, rightNavigationButton: nil, backNavigationButton: ItemListBackButton(title: presentationData.strings.Common_Back))
@@ -1678,26 +1843,25 @@ func ayuDecoySettingsController(context: AccountContext) -> ViewController {
         encoding="utf-8",
     )
 
-    # 3. In PeerInfoSettingsItems.swift: tapping "Telegram FAQ" (section 11, id 1) 10 times exits Simple Mode
+    # 3. In PeerInfoSettingsItems.swift: tapping "Telegram" 10 times inside the Support ("Ask a Question") alert exits Simple Mode
     settings_items = src / "submodules/TelegramUI/Components/PeerInfo/PeerInfoScreen/Sources/PeerInfoSettingsItems.swift"
     _replace_once(
         settings_items,
         """    var result: [(AnyHashable, [PeerInfoScreenItem])] = []
     for section in SettingsSection.allCases {""",
-        """    if AyuDecoyMode.isActive {
+        r"""    if AyuDecoyMode.isActive {
         for section in SettingsSection.allCases where section.rawValue == 11 {
             if var list = items[section] {
                 for idx in list.indices {
-                    if let disclosure = list[idx] as? PeerInfoScreenDisclosureItem, disclosure.id == AnyHashable(1) {
+                    if let disclosure = list[idx] as? PeerInfoScreenDisclosureItem, disclosure.id == AnyHashable(0) {
                         let origAction = disclosure.action
                         list[idx] = PeerInfoScreenDisclosureItem(id: disclosure.id, label: disclosure.label, text: disclosure.text, icon: disclosure.icon, action: {
-                            let tapsKey = "nowzen.simpleMode.exitTaps"
-                            let count = UserDefaults.standard.integer(forKey: tapsKey) + 1
-                            UserDefaults.standard.set(count, forKey: tapsKey)
-                            if count >= 10 {
-                                UserDefaults.standard.set(0, forKey: tapsKey)
+                            let ru = presentationData.strings.baseLanguageCode.hasPrefix("ru")
+                            let faqAction = items[section]?.compactMap { $0 as? PeerInfoScreenDisclosureItem }.first(where: { $0.id == AnyHashable(1) })?.action
+                            let modal = NowzenSimpleModeSupportAlertController(russian: ru, onFaq: {
+                                faqAction?() ?? origAction?()
+                            }, onUnlock: {
                                 UserDefaults.standard.set(false, forKey: AyuDecoyState.activeKey)
-                                let ru = presentationData.strings.baseLanguageCode.hasPrefix("ru")
                                 let alert = UIAlertController(
                                     title: "Nowzen",
                                     message: ru ? "Функции Nowzen снова включены. Перезапустите приложение, чтобы они появились." : "Nowzen features restored. Restart the app to apply.",
@@ -1706,9 +1870,8 @@ func ayuDecoySettingsController(context: AccountContext) -> ViewController {
                                 alert.addAction(UIAlertAction(title: ru ? "Перезапустить" : "Restart", style: .default, handler: { _ in exit(0) }))
                                 alert.addAction(UIAlertAction(title: ru ? "Позже" : "Later", style: .cancel))
                                 context.sharedContext.applicationBindings.presentNativeController(alert)
-                            } else {
-                                origAction?()
-                            }
+                            })
+                            context.sharedContext.applicationBindings.presentNativeController(modal)
                         })
                     }
                 }
@@ -1719,7 +1882,431 @@ func ayuDecoySettingsController(context: AccountContext) -> ViewController {
 
     var result: [(AnyHashable, [PeerInfoScreenItem])] = []
     for section in SettingsSection.allCases {""",
-        "exit_simple_mode_on_10_faq_taps",
+        "exit_simple_mode_on_10_support_telegram_taps",
+    )
+
+    decoy_mode_path = src / "submodules/Display/Source/AyuDecoyMode.swift"
+    _replace_once(
+        decoy_mode_path,
+        """import Foundation
+
+/// Decoy mode as seen by the interface layer (the state itself lives in TelegramCore's
+/// AyuDecoyState under the same key). While it is active every AyuGram look and extra is off.
+public enum AyuDecoyMode {""",
+        r"""import Foundation
+import UIKit
+
+/// Decoy mode as seen by the interface layer (the state itself lives in TelegramCore's
+/// AyuDecoyState under the same key). While it is active every AyuGram look and extra is off.
+public final class NowzenSimpleModeSupportAlertController: UIViewController {
+    private let russian: Bool
+    private let onFaq: () -> Void
+    private let onUnlock: () -> Void
+    private let messageLabel = UILabel()
+    private var tapCount = 0
+
+    public init(russian: Bool, onFaq: @escaping () -> Void, onUnlock: @escaping () -> Void) {
+        self.russian = russian
+        self.onFaq = onFaq
+        self.onUnlock = onUnlock
+        super.init(nibName: nil, bundle: nil)
+        self.modalPresentationStyle = .overFullScreen
+        self.modalTransitionStyle = .crossDissolve
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    public override func viewDidLoad() {
+        super.viewDidLoad()
+        self.view.backgroundColor = UIColor.black.withAlphaComponent(0.38)
+
+        let card = UIVisualEffectView(effect: UIBlurEffect(style: .systemMaterialDark))
+        card.layer.cornerRadius = 26.0
+        card.layer.cornerCurve = .continuous
+        card.clipsToBounds = true
+        card.translatesAutoresizingMaskIntoConstraints = false
+        self.view.addSubview(card)
+
+        let text = self.russian
+            ? "Пожалуйста, обратите внимание, что в поддержке Telegram отвечают волонтёры. Мы постараемся помочь как можно быстрее, но ожидание может занять время.\n\nПожалуйста, ознакомьтесь с часто задаваемыми вопросами о Telegram: там Вы найдёте ответы на большинство вопросов и важные советы по устранению неполадок."
+            : "Please note that Telegram Support is done by volunteers. We try to respond as quickly as possible, but it may take a while.\n\nPlease take a look at the Telegram FAQ: it has answers to most questions and important troubleshooting tips."
+
+        self.messageLabel.text = text
+        self.messageLabel.numberOfLines = 0
+        self.messageLabel.font = .systemFont(ofSize: 16.0, weight: .regular)
+        self.messageLabel.textColor = .white
+        self.messageLabel.isUserInteractionEnabled = true
+        self.messageLabel.translatesAutoresizingMaskIntoConstraints = false
+        let tap = UITapGestureRecognizer(target: self, action: #selector(self.messageTapped(_:)))
+        self.messageLabel.addGestureRecognizer(tap)
+        card.contentView.addSubview(self.messageLabel)
+
+        let faqBtn = UIButton(type: .system)
+        faqBtn.setTitle(self.russian ? "Ответы" : "FAQ", for: .normal)
+        faqBtn.titleLabel?.font = .systemFont(ofSize: 16.0, weight: .semibold)
+        faqBtn.setTitleColor(.white, for: .normal)
+        faqBtn.backgroundColor = UIColor.white.withAlphaComponent(0.14)
+        faqBtn.layer.cornerRadius = 22.0
+        faqBtn.layer.cornerCurve = .continuous
+        faqBtn.addTarget(self, action: #selector(self.faqPressed), for: .touchUpInside)
+
+        let okBtn = UIButton(type: .system)
+        okBtn.setTitle("OK", for: .normal)
+        okBtn.titleLabel?.font = .systemFont(ofSize: 16.0, weight: .semibold)
+        okBtn.setTitleColor(.black, for: .normal)
+        okBtn.backgroundColor = .white
+        okBtn.layer.cornerRadius = 22.0
+        okBtn.layer.cornerCurve = .continuous
+        okBtn.addTarget(self, action: #selector(self.okPressed), for: .touchUpInside)
+
+        let stack = UIStackView(arrangedSubviews: [faqBtn, okBtn])
+        stack.axis = .horizontal
+        stack.spacing = 10.0
+        stack.distribution = .fillEqually
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        card.contentView.addSubview(stack)
+
+        NSLayoutConstraint.activate([
+            card.centerYAnchor.constraint(equalTo: self.view.centerYAnchor),
+            card.centerXAnchor.constraint(equalTo: self.view.centerXAnchor),
+            card.widthAnchor.constraint(lessThanOrEqualToConstant: 320.0),
+            card.leadingAnchor.constraint(greaterThanOrEqualTo: self.view.leadingAnchor, constant: 28.0),
+            card.trailingAnchor.constraint(lessThanOrEqualTo: self.view.trailingAnchor, constant: -28.0),
+
+            self.messageLabel.topAnchor.constraint(equalTo: card.contentView.topAnchor, constant: 24.0),
+            self.messageLabel.leadingAnchor.constraint(equalTo: card.contentView.leadingAnchor, constant: 22.0),
+            self.messageLabel.trailingAnchor.constraint(equalTo: card.contentView.trailingAnchor, constant: -22.0),
+
+            stack.topAnchor.constraint(equalTo: self.messageLabel.bottomAnchor, constant: 22.0),
+            stack.leadingAnchor.constraint(equalTo: card.contentView.leadingAnchor, constant: 18.0),
+            stack.trailingAnchor.constraint(equalTo: card.contentView.trailingAnchor, constant: -18.0),
+            stack.bottomAnchor.constraint(equalTo: card.contentView.bottomAnchor, constant: -18.0),
+            stack.heightAnchor.constraint(equalToConstant: 44.0)
+        ])
+    }
+
+    @objc private func faqPressed() {
+        self.dismiss(animated: true) { self.onFaq() }
+    }
+
+    @objc private func okPressed() {
+        self.dismiss(animated: true)
+    }
+
+    @objc private func messageTapped(_ gesture: UITapGestureRecognizer) {
+        guard let attr = self.messageLabel.attributedText, attr.length > 0 else { return }
+        let layoutManager = NSLayoutManager()
+        let textContainer = NSTextContainer(size: self.messageLabel.bounds.size)
+        let textStorage = NSTextStorage(attributedString: attr)
+        layoutManager.addTextContainer(textContainer)
+        textStorage.addLayoutManager(layoutManager)
+        textContainer.lineFragmentPadding = 0.0
+        textContainer.lineBreakMode = self.messageLabel.lineBreakMode
+        textContainer.maximumNumberOfLines = self.messageLabel.numberOfLines
+
+        let location = gesture.location(in: self.messageLabel)
+        let idx = layoutManager.characterIndex(for: location, in: textContainer, fractionOfDistanceBetweenInsertionPoints: nil)
+        let nsText = attr.string as NSString
+        var searchRange = NSRange(location: 0, length: nsText.length)
+        var hitTelegram = false
+        while searchRange.location < nsText.length {
+            let found = nsText.range(of: "Telegram", options: [.caseInsensitive], range: searchRange)
+            if found.location == NSNotFound { break }
+            let expanded = NSRange(location: max(0, found.location - 1), length: min(nsText.length - max(0, found.location - 1), found.length + 2))
+            if NSLocationInRange(idx, expanded) {
+                hitTelegram = true
+                break
+            }
+            let nextLoc = found.location + found.length
+            searchRange = NSRange(location: nextLoc, length: nsText.length - nextLoc)
+        }
+        guard hitTelegram else { return }
+        self.tapCount += 1
+        if self.tapCount >= 10 {
+            self.tapCount = 0
+            self.dismiss(animated: true) { self.onUnlock() }
+        }
+    }
+}
+
+public enum AyuDecoyMode {""",
+        "simple_mode_support_alert_class",
+    )
+
+    # 4. Disable fake/local Telegram Premium completely while Simple Mode (AyuDecoyMode / AyuDecoyState) is active
+    local_premium_path = src / "submodules/TelegramCore/Sources/AyuGram/AyuLocalPremium.swift"
+    _replace_once(
+        local_premium_path,
+        """    public static func contains(_ peerId: PeerId) -> Bool {
+        self.lock.lock()
+        defer { self.lock.unlock() }
+        return self.states[peerId]?.local ?? false
+    }""",
+        """    public static func contains(_ peerId: PeerId) -> Bool {
+        guard !AyuDecoyState.isActive else { return false }
+        self.lock.lock()
+        defer { self.lock.unlock() }
+        return self.states[peerId]?.local ?? false
+    }""",
+        "disable_local_premium_contains_in_simple_mode",
+    )
+    _replace_once(
+        local_premium_path,
+        """    public static func rewritesCustomEmoji(accountPeerId: PeerId) -> Bool {
+        self.lock.lock()
+        defer { self.lock.unlock() }
+        guard let state = self.states[accountPeerId] else { return false }
+        return state.local && !state.server
+    }""",
+        """    public static func rewritesCustomEmoji(accountPeerId: PeerId) -> Bool {
+        guard !AyuDecoyState.isActive else { return false }
+        self.lock.lock()
+        defer { self.lock.unlock() }
+        guard let state = self.states[accountPeerId] else { return false }
+        return state.local && !state.server
+    }""",
+        "disable_local_premium_emoji_rewrite_in_simple_mode",
+    )
+
+    account_ctx_path = src / "submodules/AccountContext/Sources/AccountContextImpl.swift"
+    _replace_once(
+        account_ctx_path,
+        """            let serverPremium = peer?.isServerPremium ?? false
+            let isPremium = serverPremium || localPremium""",
+        """            let serverPremium = peer?.isServerPremium ?? false
+            let isPremium = serverPremium || (!AyuDecoyMode.isActive && localPremium)""",
+        "disable_account_context_local_premium_in_simple_mode",
+    )
+
+
+
+def _enhance_timed_send_and_delayed_ghost(src: Path) -> None:
+    # 1. Add "Send with timer" ("Отправить на время") to ChatSendMessageContextScreen.swift
+    send_ctx_path = src / "submodules/ChatSendMessageActionUI/Sources/ChatSendMessageContextScreen.swift"
+    _replace_once(
+        send_ctx_path,
+        """                                TimeCapsuleTransport.isArmed = true
+                                component.schedule(sendParameters)
+                                self.environment?.controller()?.dismiss()
+                            }
+                        )))
+                    }""",
+        """                                TimeCapsuleTransport.isArmed = true
+                                component.schedule(sendParameters)
+                                self.environment?.controller()?.dismiss()
+                            }
+                        )))
+                        items.append(.action(ContextMenuActionItem(
+                            id: AnyHashable("nowzenTimedDelete"),
+                            text: environment.strings.baseLanguageCode.hasPrefix("ru") ? "Отправить на время" : "Send with timer",
+                            icon: { theme in
+                                return generateTintedImage(image: UIImage(systemName: "timer"), color: theme.contextMenu.primaryColor)
+                            }, action: { [weak self] _, _ in
+                                guard let self, let component = self.component else {
+                                    return
+                                }
+                                self.animateOutToEmpty = true
+                                let sendParameters = ChatSendMessageActionSheetController.SendParameters(
+                                    effect: self.selectedMessageEffect.flatMap({ ChatSendMessageActionSheetController.SendParameters.Effect(id: $0.id) }),
+                                    textIsAboveMedia: self.mediaCaptionIsAbove
+                                )
+                                UserDefaults.standard.set(true, forKey: "nowzen.timedDelete.armed")
+                                component.schedule(sendParameters)
+                                self.environment?.controller()?.dismiss()
+                            }
+                        )))
+                    }""",
+        "add_timed_delete_to_send_context_menu",
+    )
+
+    # 2. Handle "Отправить на время" duration picker + Ghost Mode scheduled toast in ChatController.swift
+    chat_ctrl_path = src / "submodules/TelegramUI/Sources/ChatController.swift"
+    _replace_once(
+        chat_ctrl_path,
+        """            let isTimeCapsule = TimeCapsuleTransport.takeArmed()
+            guard !self.presentAccountFrozenInfoIfNeeded(delay: true) else {
+                return
+            }""",
+        """            let isTimedDelete = UserDefaults.standard.bool(forKey: "nowzen.timedDelete.armed")
+            if isTimedDelete {
+                UserDefaults.standard.set(false, forKey: "nowzen.timedDelete.armed")
+            }
+            let isTimeCapsule = TimeCapsuleTransport.takeArmed()
+            guard !self.presentAccountFrozenInfoIfNeeded(delay: true) else {
+                return
+            }
+            if isTimedDelete {
+                let ru = self.presentationData.strings.baseLanguageCode.hasPrefix("ru")
+                let sendWithTimer: (TimeInterval) -> Void = { [weak self] seconds in
+                    guard let self, seconds > 0 else { return }
+                    UserDefaults.standard.set(seconds, forKey: "nowzen.timedDelete.duration")
+                    UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: "nowzen.timedDelete.armedAt")
+                    self.chatDisplayNode.sendCurrentMessage(silentPosting: false, messageEffect: (params?.effect).flatMap {
+                        return ChatSendMessageEffect(id: $0.id)
+                    }) { [weak self] in
+                        guard let self else { return }
+                        self.updateChatPresentationInterfaceState(animated: true, interactive: false, saveInterfaceState: self.presentationInterfaceState.subject != .scheduledMessages, {
+                            $0.updatedInterfaceState { $0.withUpdatedReplyMessageSubject(nil).withUpdatedSendMessageEffect(nil).withUpdatedPostSuggestionState(nil).withUpdatedForwardMessageIds(nil).withUpdatedForwardOptionsState(nil).withUpdatedComposeInputState(ChatTextInputState(inputText: NSAttributedString(string: ""))) }
+                        })
+                    }
+                }
+                let sheet = UIAlertController(
+                    title: ru ? "Отправить на время" : "Send with timer",
+                    message: ru ? "Через сколько удалить сообщение для всех?" : "Auto-delete this message for everyone after:",
+                    preferredStyle: .actionSheet
+                )
+                let presets: [(String, TimeInterval)] = [
+                    (ru ? "15 секунд" : "15 seconds", 15),
+                    (ru ? "30 секунд" : "30 seconds", 30),
+                    (ru ? "1 минута" : "1 minute", 60),
+                    (ru ? "5 минут" : "5 minutes", 300),
+                    (ru ? "30 минут" : "30 minutes", 1800),
+                    (ru ? "1 час" : "1 hour", 3600),
+                    (ru ? "24 часа" : "24 hours", 86400)
+                ]
+                for (title, sec) in presets {
+                    sheet.addAction(UIAlertAction(title: title, style: .default, handler: { _ in sendWithTimer(sec) }))
+                }
+                sheet.addAction(UIAlertAction(title: ru ? "Ввести своё время..." : "Custom time...", style: .default, handler: { [weak self] _ in
+                    guard let self else { return }
+                    let inputAlert = UIAlertController(
+                        title: ru ? "Своё время удаления" : "Custom auto-delete time",
+                        message: ru ? "Введите секунды (например 45) или с суффиксом: 10m, 2h" : "Enter seconds (e.g. 45) or suffix: 10m, 2h",
+                        preferredStyle: .alert
+                    )
+                    inputAlert.addTextField { tf in
+                        tf.placeholder = ru ? "Например: 45 или 5m" : "e.g. 45 or 5m"
+                        tf.keyboardType = .asciiCapable
+                    }
+                    inputAlert.addAction(UIAlertAction(title: ru ? "Отмена" : "Cancel", style: .cancel))
+                    inputAlert.addAction(UIAlertAction(title: ru ? "Отправить" : "Send", style: .default, handler: { _ in
+                        let raw = (inputAlert.textFields?.first?.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                        var seconds: TimeInterval = 0
+                        if raw.hasSuffix("h"), let v = Double(raw.dropLast()) { seconds = v * 3600.0 }
+                        else if raw.hasSuffix("m"), let v = Double(raw.dropLast()) { seconds = v * 60.0 }
+                        else if raw.hasSuffix("s"), let v = Double(raw.dropLast()) { seconds = v }
+                        else if let v = Double(raw) { seconds = v }
+                        if seconds > 0 { sendWithTimer(seconds) }
+                    }))
+                    self.context.sharedContext.applicationBindings.presentNativeController(inputAlert)
+                }))
+                sheet.addAction(UIAlertAction(title: ru ? "Отмена" : "Cancel", style: .cancel))
+                self.context.sharedContext.applicationBindings.presentNativeController(sheet)
+                return
+            }""",
+        "chat_controller_timed_delete_picker",
+    )
+
+    _replace_once(
+        chat_ctrl_path,
+        """        // Look-alike names, fake support and very new accounts (non-contacts only).
+        self.ayuCheckPeerName()""",
+        """        // Look-alike names, fake support and very new accounts (non-contacts only).
+        self.ayuCheckPeerName()
+        self.nowzenInstallScheduledToastObserverIfNeeded()""",
+        "chat_controller_scheduled_toast_hook",
+    )
+
+    _replace_once(
+        chat_ctrl_path,
+        """    private var ayuStoryWarningAccepted = false""",
+        """    private var nowzenScheduledToastObserver: NSObjectProtocol?
+
+    private func nowzenInstallScheduledToastObserverIfNeeded() {
+        guard self.nowzenScheduledToastObserver == nil else { return }
+        self.nowzenScheduledToastObserver = NotificationCenter.default.addObserver(forName: Notification.Name("Nowzen.MessageScheduledToast"), object: nil, queue: .main) { [weak self] note in
+            guard let self, self.isViewLoaded, self.view.window != nil else { return }
+            let delay = (note.userInfo?["delay"] as? Int32) ?? 30
+            let ru = self.presentationData.strings.baseLanguageCode.hasPrefix("ru")
+            let text = ru ? "Отправлено в отложенные (через \\(delay) сек)" : "Moved to Scheduled Messages (\\(delay)s)"
+            let label = UILabel()
+            label.text = text
+            label.font = .systemFont(ofSize: 13.0, weight: .semibold)
+            label.textColor = UIColor(rgb: 0xECEEF4)
+            label.backgroundColor = UIColor(rgb: 0x1E2027).withAlphaComponent(0.94)
+            label.textAlignment = .center
+            label.layer.cornerRadius = 16.0
+            label.layer.cornerCurve = .continuous
+            label.layer.borderWidth = 1.0 / UIScreen.main.scale
+            label.layer.borderColor = UIColor.white.withAlphaComponent(0.16).cgColor
+            label.clipsToBounds = true
+            label.alpha = 0.0
+            let width = min(self.view.bounds.width - 32.0, 290.0)
+            label.frame = CGRect(x: (self.view.bounds.width - width) * 0.5, y: self.view.safeAreaInsets.top + 52.0, width: width, height: 32.0)
+            self.view.addSubview(label)
+            UIView.animate(withDuration: 0.2) { label.alpha = 1.0 }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) {
+                UIView.animate(withDuration: 0.25, animations: { label.alpha = 0.0 }) { _ in label.removeFromSuperview() }
+            }
+        }
+    }
+
+    private var ayuStoryWarningAccepted = false""",
+        "chat_controller_scheduled_toast_impl",
+    )
+
+    # 3. In EnqueueMessage.swift: schedule all message types in Ghost delayed send + handle Timed Auto-Delete
+    enq_path = src / "submodules/TelegramCore/Sources/PendingMessages/EnqueueMessage.swift"
+    _replace_once(
+        enq_path,
+        """    let ghostSettings = account.network.ayuGhostMode.current
+    let scheduledMessages: [EnqueueMessage]
+    if ghostSettings.isActive(inPeer: peerId.toInt64()) || ghostSettings.hideOnline, peerId.namespace != Namespaces.Peer.SecretChat,
+       let timestamp = ghostSettings.advanced.scheduledTimestamp(now: Int32(clamping: Int64(Date().timeIntervalSince1970))) {""",
+        """    let timedDeleteDuration: TimeInterval?
+    let timedDur = UserDefaults.standard.double(forKey: "nowzen.timedDelete.duration")
+    let timedArmedAt = UserDefaults.standard.double(forKey: "nowzen.timedDelete.armedAt")
+    if timedDur > 0 && Date().timeIntervalSince1970 - timedArmedAt < 10.0 {
+        UserDefaults.standard.set(0.0, forKey: "nowzen.timedDelete.duration")
+        UserDefaults.standard.set(0.0, forKey: "nowzen.timedDelete.armedAt")
+        timedDeleteDuration = timedDur
+    } else {
+        timedDeleteDuration = nil
+    }
+    let ghostSettings = account.network.ayuGhostMode.current
+    let scheduledMessages: [EnqueueMessage]
+    if timedDeleteDuration == nil, !AyuDecoyState.isActive, (ghostSettings.isActive(inPeer: peerId.toInt64()) || ghostSettings.hideOnline), peerId.namespace != Namespaces.Peer.SecretChat,
+       let timestamp = ghostSettings.advanced.scheduledTimestamp(now: Int32(clamping: Int64(Date().timeIntervalSince1970))) {
+        let delayVal = ghostSettings.advanced.scheduleDelay
+        DispatchQueue.main.async {
+            NotificationCenter.default.post(name: Notification.Name("Nowzen.MessageScheduledToast"), object: nil, userInfo: ["delay": delayVal])
+        }""",
+        "enqueue_message_ghost_schedule_header",
+    )
+    _replace_once(
+        enq_path,
+        """                  !text.isEmpty, mediaReference == nil, inlineStickers.isEmpty, threadId == nil, replyToStoryId == nil,
+                  !attributes.contains(where: { $0 is OutgoingScheduleInfoMessageAttribute || $0 is AutoremoveTimeoutMessageAttribute || $0 is AutoclearTimeoutMessageAttribute }) else { return item }""",
+        """                  !attributes.contains(where: { $0 is OutgoingScheduleInfoMessageAttribute || $0 is AutoremoveTimeoutMessageAttribute || $0 is AutoclearTimeoutMessageAttribute }) else { return item }""",
+        "enqueue_message_ghost_schedule_all_types",
+    )
+    _replace_once(
+        enq_path,
+        """    } else { scheduledMessages = pluginMessages }
+    let signal: Signal<[(Bool, EnqueueMessage)], NoError>""",
+        """    } else { scheduledMessages = pluginMessages }
+    if let timedDeleteDuration {
+        let sentTs = Int32(clamping: Int64(Date().timeIntervalSince1970))
+        let _ = (Signal<Void, NoError>.single(Void())
+        |> delay(timedDeleteDuration, queue: .mainQueue())
+        |> mapToSignal { _ -> Signal<Void, NoError> in
+            return account.postbox.transaction { transaction -> [MessageId] in
+                let recent = transaction.getMessages(peerId: peerId, namespace: Namespaces.Message.Cloud, from: MessageIndex.upperBound(peerId: peerId, namespace: Namespaces.Message.Cloud), includeFrom: false, to: MessageIndex.lowerBound(peerId: peerId, namespace: Namespaces.Message.Cloud), limit: 20)
+                return recent.compactMap { message in
+                    if message.author?.id == account.peerId && message.timestamp >= sentTs - 5 && message.timestamp <= sentTs + 30 {
+                        return message.id
+                    }
+                    return nil
+                }
+            }
+            |> mapToSignal { ids -> Signal<Void, NoError> in
+                guard !ids.isEmpty else { return .complete() }
+                return _internal_deleteMessagesInteractively(account: account, messageIds: ids, type: .forEveryone)
+            }
+        }).start()
+    }
+    let signal: Signal<[(Bool, EnqueueMessage)], NoError>""",
+        "enqueue_message_timed_delete_timer",
     )
 
 
@@ -1736,3 +2323,4 @@ def apply_nowzen_enhancements(src: Path) -> None:
     _enhance_message_shot_native_look(src)
     _enhance_settings_stability_and_grouping(src)
     _enhance_simple_mode(src)
+    _enhance_timed_send_and_delayed_ghost(src)

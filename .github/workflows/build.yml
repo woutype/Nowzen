@@ -30,7 +30,7 @@ env:
   PYTHONUNBUFFERED: "1"
   AYU_SKIP_DSYM: "1"
   CONFIGURATION: ${{ inputs.configuration || 'release_arm64' }}
-  NOWZEN_APP_VERSION: "13.2.0"
+  NOWZEN_APP_VERSION: "13.2.1"
 
 jobs:
   build:
