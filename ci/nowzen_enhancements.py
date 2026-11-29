@@ -962,15 +962,47 @@ private func requestActivity(postbox: Postbox, network: Network, accountPeerId: 
             button.layer.shadowOffset = CGSize(width: 0.0, height: 2.0)
         }
         button.isHidden = self.ayuSearchActive || self.chatListDisplayNode.searchDisplayController != nil || self.chatListDisplayNode.isEditing || (layout.inputHeight ?? 0.0) > 0.0
-        let size: CGFloat = 36.0
-        let topY = max(layout.safeInsets.top, 20.0) + 4.0
-        let frame = CGRect(
-            x: layout.size.width - layout.safeInsets.right - size - 108.0,
-            y: topY,
-            width: size,
-            height: size
+        var btnSize: CGFloat = 38.0
+        let fullSearchWidth = max(120.0, layout.size.width - layout.safeInsets.left - layout.safeInsets.right - 32.0)
+        var targetFrame = CGRect(
+            x: layout.size.width - layout.safeInsets.right - btnSize - 16.0,
+            y: max(layout.safeInsets.top, 20.0) + 52.0,
+            width: btnSize,
+            height: btnSize
         )
-        transition.updateFrame(view: button, frame: frame)
+        if !button.isHidden, let navView = self.chatListDisplayNode.navigationBarView.view {
+            let minSearchY = max(layout.safeInsets.top, 20.0) + 40.0
+            func findSearchPill(in root: UIView) -> UIView? {
+                for sub in root.subviews where !sub.isHidden && sub.alpha > 0.05 {
+                    let f = sub.convert(sub.bounds, to: self.chatListDisplayNode.view)
+                    if f.width > layout.size.width * 0.55 && f.height >= 30.0 && f.height <= 52.0 && f.minY >= minSearchY && f.minY < minSearchY + 60.0 {
+                        return sub
+                    }
+                    if let nested = findSearchPill(in: sub) {
+                        return nested
+                    }
+                }
+                return nil
+            }
+            if let searchPill = findSearchPill(in: navView) {
+                let pillInDisplay = searchPill.convert(searchPill.bounds, to: self.chatListDisplayNode.view)
+                btnSize = pillInDisplay.height
+                let targetSearchWidth = max(120.0, fullSearchWidth - btnSize - 8.0)
+                if abs(searchPill.frame.width - targetSearchWidth) > 1.0 {
+                    var sf = searchPill.frame
+                    sf.size.width = targetSearchWidth
+                    searchPill.frame = sf
+                }
+                targetFrame = CGRect(
+                    x: pillInDisplay.minX + targetSearchWidth + 8.0,
+                    y: pillInDisplay.minY,
+                    width: btnSize,
+                    height: btnSize
+                )
+            }
+        }
+        button.layer.cornerRadius = btnSize * 0.5
+        transition.updateFrame(view: button, frame: targetFrame)
         self.chatListDisplayNode.view.bringSubviewToFront(button)
     }
 
@@ -1051,6 +1083,8 @@ private func requestActivity(postbox: Postbox, network: Network, accountPeerId: 
             settings.hideOnline = enable
             settings.hideTyping = enable
             settings.hideUploadProgress = enable
+            settings.enabledPeerIds.removeAll()
+            settings.exceptionPeerIds.removeAll()
         }
         if let layout = self.validLayout {
             self.updateAyuGhostListButton(layout: layout, transition: .animated(duration: 0.2, curve: .easeInOut))
